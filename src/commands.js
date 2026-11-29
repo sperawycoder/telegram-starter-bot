@@ -3,18 +3,13 @@ import { InlineKeyboard } from "grammy"
 
 export function registerCommands(bot) {
   bot.command("start", (ctx) =>
-    ctx.reply(
-      `Hi ${ctx.from?.first_name ?? "there"}. I am alive and hosted on FadeHost. Send /help to see what I can do.`,
-      {
-        reply_markup: new InlineKeyboard().text("Ping me", "ping"),
-      },
-    ),
+    ctx.reply(`Hi ${ctx.from?.first_name ?? "there"}. I am alive and hosted on FadeHost. Send /help to see what I can do.`, {
+      reply_markup: new InlineKeyboard().text("Ping me", "ping"),
+    }),
   )
 
   bot.command("help", (ctx) =>
-    ctx.reply(
-      ["Commands:", "/start  say hello", "/help   this list", "/ping   check I am awake", "/id     show chat and user ids"].join("\n"),
-    ),
+    ctx.reply(["Commands:", "/start  say hello", "/help   this list", "/ping   check I am awake", "/id     show chat and user ids"].join("\n")),
   )
 
   bot.command("ping", (ctx) => ctx.reply("pong"))
@@ -29,7 +24,6 @@ export function registerCommands(bot) {
 
   bot.on("message:text", (ctx) => ctx.reply(ctx.message.text))
 
-  // Temporary channel information logger
   bot.on("channel_post", (ctx) => {
     const msg = ctx.channelPost
 
@@ -42,10 +36,6 @@ export function registerCommands(bot) {
 
     if (msg.document) {
       console.log("DOCUMENT_FILE_ID:", msg.document.file_id)
-    }
-
-    if (msg.photo) {
-      console.log("PHOTO_FILE_ID:", msg.photo.at(-1).file_id)
     }
   })
 }
