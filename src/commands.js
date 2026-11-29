@@ -2,7 +2,8 @@
 import { InlineKeyboard } from "grammy"
 
 export function registerCommands(bot) {
-    bot.use(async (ctx, next) => {
+
+  bot.use(async (ctx, next) => {
     console.log("UPDATE RECEIVED:", Object.keys(ctx.update))
 
     if (ctx.update.channel_post) {
@@ -26,14 +27,20 @@ export function registerCommands(bot) {
 
     await next()
   })
+
   bot.command("start", (ctx) =>
-    ctx.reply(`Hi ${ctx.from?.first_name ?? "there"}. I am alive and hosted on FadeHost. Send /help to see what I can do.`, {
-      reply_markup: new InlineKeyboard().text("Ping me", "ping"),
-    }),
+    ctx.reply(
+      `Hi ${ctx.from?.first_name ?? "there"}. I am alive and hosted on FadeHost.`,
+      {
+        reply_markup: new InlineKeyboard().text("Ping me", "ping"),
+      },
+    ),
   )
 
   bot.command("help", (ctx) =>
-    ctx.reply(["Commands:", "/start  say hello", "/help   this list", "/ping   check I am awake", "/id     show chat and user ids"].join("\n")),
+    ctx.reply(
+      ["Commands:", "/start say hello", "/help this list", "/ping check I am awake", "/id show chat and user ids"].join("\n"),
+    ),
   )
 
   bot.command("ping", (ctx) => ctx.reply("pong"))
@@ -47,19 +54,4 @@ export function registerCommands(bot) {
   )
 
   bot.on("message:text", (ctx) => ctx.reply(ctx.message.text))
-
-  bot.on("channel_post", (ctx) => {
-    const msg = ctx.channelPost
-
-    console.log("CHANNEL_POST_RECEIVED")
-    console.log("CHANNEL_ID:", ctx.chat.id)
-
-    if (msg.video) {
-      console.log("VIDEO_FILE_ID:", msg.video.file_id)
-    }
-
-    if (msg.document) {
-      console.log("DOCUMENT_FILE_ID:", msg.document.file_id)
-    }
-  })
 }
