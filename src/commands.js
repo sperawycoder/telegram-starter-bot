@@ -22,3 +22,16 @@ export function registerCommands(bot) {
 
   bot.on("message:text", (ctx) => ctx.reply(ctx.message.text))
 }
+  bot.on("channel_post", (ctx) => {
+    const msg = ctx.channelPost
+
+    console.log("CHANNEL_ID:", ctx.chat.id)
+
+    if (msg.video) {
+      console.log("VIDEO_FILE_ID:", msg.video.file_id)
+    }
+
+    if (msg.document) {
+      console.log("DOCUMENT_FILE_ID:", msg.document.file_id)
+    }
+  })
