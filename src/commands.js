@@ -2,6 +2,30 @@
 import { InlineKeyboard } from "grammy"
 
 export function registerCommands(bot) {
+    bot.use(async (ctx, next) => {
+    console.log("UPDATE RECEIVED:", Object.keys(ctx.update))
+
+    if (ctx.update.channel_post) {
+      const msg = ctx.update.channel_post
+
+      console.log("CHANNEL_POST_RECEIVED")
+      console.log("CHANNEL_ID:", msg.chat.id)
+
+      if (msg.video) {
+        console.log("VIDEO_FILE_ID:", msg.video.file_id)
+      }
+
+      if (msg.document) {
+        console.log("DOCUMENT_FILE_ID:", msg.document.file_id)
+      }
+
+      if (msg.photo) {
+        console.log("PHOTO_FILE_ID:", msg.photo.at(-1).file_id)
+      }
+    }
+
+    await next()
+  })
   bot.command("start", (ctx) =>
     ctx.reply(`Hi ${ctx.from?.first_name ?? "there"}. I am alive and hosted on FadeHost. Send /help to see what I can do.`, {
       reply_markup: new InlineKeyboard().text("Ping me", "ping"),
