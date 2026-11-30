@@ -14,24 +14,6 @@ function normalize(text) {
 
 export function registerCommands(bot) {
 
-  // Diagnostic: log incoming updates and channel media IDs
-  bot.use(async (ctx, next) => {
-    console.log("UPDATE RECEIVED:", Object.keys(ctx.update))
-
-    const msg = ctx.update.channel_post
-
-    if (msg) {
-      console.log("CHANNEL_POST_RECEIVED")
-      console.log("CHANNEL_ID:", msg.chat.id)
-
-      if (msg.video) console.log("VIDEO_FILE_ID:", msg.video.file_id)
-      if (msg.document) console.log("DOCUMENT_FILE_ID:", msg.document.file_id)
-      if (msg.photo) console.log("PHOTO_FILE_ID:", msg.photo.at(-1).file_id)
-    }
-
-    await next()
-  })
-
   // Start command and private movie delivery
   bot.command("start", async (ctx) => {
     const payload = String(ctx.match || "").trim()
@@ -49,12 +31,20 @@ export function registerCommands(bot) {
         return ctx.reply("Movie file ID is not available yet.")
       }
 
+      const caption = movie.caption || ""
+
       if (movie.type === "video") {
-        await ctx.api.sendVideo(ctx.chat.id, movie.file_id)
+        await ctx.api.sendVideo(ctx.chat.id, movie.file_id, {
+          caption
+        })
       } else if (movie.type === "document") {
-        await ctx.api.sendDocument(ctx.chat.id, movie.file_id)
+        await ctx.api.sendDocument(ctx.chat.id, movie.file_id, {
+          caption
+        })
       } else if (movie.type === "photo") {
-        await ctx.api.sendPhoto(ctx.chat.id, movie.file_id)
+        await ctx.api.sendPhoto(ctx.chat.id, movie.file_id, {
+          caption
+        })
       } else {
         return ctx.reply("Unsupported file type.")
       }
@@ -68,23 +58,27 @@ export function registerCommands(bot) {
     )
   })
 
+  // Help command
   bot.command("help", (ctx) =>
     ctx.reply(
       "Commands:\n/start - Start bot\n/help - Show help\n/ping - Check bot\n/id - Show IDs"
     )
   )
 
+  // Ping command
   bot.command("ping", (ctx) => ctx.reply("pong"))
 
+  // ID command
   bot.command("id", (ctx) =>
     ctx.reply(`Chat ID: ${ctx.chat.id}\nUser ID: ${ctx.from?.id ?? "unknown"}`)
   )
 
+  // Ping button
   bot.callbackQuery("ping", (ctx) =>
     ctx.answerCallbackQuery({ text: "pong" })
   )
 
-  // Search movies in groups
+  // Movie search in groups
   bot.on("message:text", async (ctx) => {
     if (ctx.chat.type === "private") return
 
@@ -94,8 +88,10 @@ export function registerCommands(bot) {
 
     const matches = movies
       .map((movie, index) => ({ movie, index }))
-      .filter(({ movie }) => normalize(movie.title).includes(query)
-        || query.includes(normalize(movie.title)))
+      .filter(({ movie }) =>
+        normalize(movie.title).includes(query) ||
+        query.includes(normalize(movie.title))
+      )
       .slice(0, 5)
 
     if (matches.length === 0) return
@@ -104,6 +100,8 @@ export function registerCommands(bot) {
       `${movie.title}\nhttps://t.me/${BOT_USERNAME}?start=movie_${index}`
     ).join("\n\n")
 
-    await ctx.reply("Movie found! Open the link below to receive it privately:\n\n" + reply)
+    await ctx.reply(
+      "Movie found! Open the link below to receive it privately:\n\n" + reply
+    )
   })
 }
