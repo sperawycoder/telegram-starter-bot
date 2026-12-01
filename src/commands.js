@@ -34,7 +34,7 @@ function normalize(value = "") {
 }
 
 function slugify(value) {
-  return normalize(value).replace(/\s+/g, "-").slice(0, 70) || "movie"
+  return normalize(value).replace(/\s+/g, "-").slice(0, 50) || "movie"
 }
 
 function parseDetails(source) {
