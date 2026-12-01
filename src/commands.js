@@ -14,6 +14,7 @@ const DATA_FILE = "/data/movies.json"
 const SEED_FILE = new URL("./movies.json", import.meta.url)
 
 const DELETE_AFTER_MS = 5 * 60 * 1000
+
 const FOOTER =
   "⚠️ NOTE - Aagar apki Requested Movie or Series Group mein nahi hai to Contact - @smit_7282"
 
@@ -42,17 +43,73 @@ function parseDetails(source) {
   const details = {}
 
   const resolution = text.match(/\b(2160p|1080p|720p|480p|360p|4k|uhd)\b/i)
-  const quality = text.match(/\b(WEB[\s.-]?DL|WEB[\s.-]?RIP|BLU[\s.-]?RAY|BR[\s.-]?RIP|HDRIP|DVDRIP|HDTV|CAM|PRE[\s.-]?DVD)\b/i)
-  const audio = text.match(/\b(DDP?[\s.-]?5\.1|EAC3|AC3|AAC|DTS(?:[\s.-]?HD)?|ATMOS|TRUEHD|MP3)\b/i)
-  const codec = text.match(/\b(X264|X265|H\.?264|H\.?265|HEVC|AVC|AV1)\b/i)
-  const language = text.match(/\b(Hindi|English|Tamil|Telugu|Malayalam|Kannada|Bengali|Marathi|Gujarati|Punjabi|Korean|Japanese|Spanish|French)\b/i)
+  const quality = text.match(/\b(WEB[\s._-]?DL|WEB[\s._-]?RIP|BLU[\s._-]?RAY|BR[\s._-]?RIP|HDRIP|DVDRIP|HDTV|CAM|PRE[\s._-]?DVD)\b/i)
+
+  const audioMatches = [...text.matchAll(
+    /\b(DDP?|EAC3|AC3|AAC|DTS(?:[\s._-]?HD)?|ATMOS|TRUEHD|MP3)(?:[\s._-]*(2\.0|5\.1|7\.1))?\b/ig
+  )]
+
+  const codecMatches = [...text.matchAll(
+    /\b(X264|X265|H\.?264|H\.?265|HEVC|AVC|AV1)\b/ig
+  )]
+
+  const languageMatches = [...text.matchAll(
+    /\b(Hindi|English|Tamil|Telugu|Malayalam|Kannada|Bengali|Marathi|Gujarati|Punjabi|Korean|Japanese|Spanish|French)\b/ig
+  )]
+
   const year = text.match(/\b(19\d{2}|20\d{2})\b/)
 
-  if (resolution) details.resolution = resolution[1].toUpperCase()
-  if (quality) details.quality = quality[1].replace(/[._]/g, "-").toUpperCase()
-  if (audio) details.audio = audio[1].toUpperCase()
-  if (codec) details.codec = codec[1].toUpperCase()
-  if (language) details.language = language[1]
+  if (resolution) {
+    details.resolution = resolution[1].toLowerCase()
+      .replace("4k", "4K")
+      .replace("uhd", "UHD")
+  }
+
+  if (quality) {
+    const q = quality[1].replace(/[\s._]+/g, "-").toUpperCase()
+    const names = {
+      "WEB-DL": "WEB-DL",
+      "WEB-RIP": "WEBRip",
+      "BLU-RAY": "BluRay",
+      "BR-RIP": "BRRip",
+      HDRIP: "HDRip",
+      DVDRIP: "DVDRip",
+      HDTV: "HDTV",
+      CAM: "CAM",
+      "PRE-DVD": "PreDVD",
+    }
+    details.quality = names[q] || q
+  }
+
+  if (audioMatches.length) {
+    const audio = audioMatches[0]
+    details.audio =
+      audio[1].toUpperCase().replace(/[._-]/g, "") +
+      (audio[2] ? ` ${audio[2]}` : "")
+  }
+
+  if (codecMatches.length) {
+    const names = codecMatches.map((match) => {
+      const value = match[1].toUpperCase().replace(/\./g, "")
+      if (value === "X265") return "x265"
+      if (value === "X264") return "x264"
+      if (value === "H264") return "H.264"
+      if (value === "H265") return "H.265"
+      return value
+    })
+    details.codec = [...new Set(names)].join(" / ")
+  }
+
+  if (languageMatches.length) {
+    details.language = [
+      ...new Set(
+        languageMatches.map(
+          (match) => match[1][0].toUpperCase() + match[1].slice(1).toLowerCase()
+        )
+      ),
+    ].join(" / ")
+  }
+
   if (year) details.year = year[1]
 
   return details
@@ -60,27 +117,48 @@ function parseDetails(source) {
 
 function extractTitle(source) {
   let name = String(source || "").split("\n")[0].trim()
+
   name = name.replace(/\.(mkv|mp4|avi|mov|wmv|webm)$/i, "")
-  name = name.replace(/[\[\]{}()]/g, " ")
-
-  const year = name.match(/\b(19\d{2}|20\d{2})\b/)
-  const details = parseDetails(name)
-
   name = name
-    .replace(/\b(19\d{2}|20\d{2})\b/g, " ")
-    .replace(/\b(2160p|1080p|720p|480p|360p|4k|uhd)\b/ig, " ")
-    .replace(/\b(WEB[\s._-]?DL|WEB[\s._-]?RIP|BLU[\s._-]?RAY|BR[\s._-]?RIP|HDRIP|DVDRIP|HDTV|CAM|PRE[\s._-]?DVD)\b/ig, " ")
-    .replace(/\b(DDP?[\s._-]?5\.1|EAC3|AC3|AAC|DTS(?:[\s._-]?HD)?|ATMOS|TRUEHD|MP3)\b/ig, " ")
-    .replace(/\b(X264|X265|H\.?264|H\.?265|HEVC|AVC|AV1)\b/ig, " ")
-    .replace(/\b(Hindi|English|Tamil|Telugu|Malayalam|Kannada|Bengali|Marathi|Gujarati|Punjabi|Korean|Japanese|Spanish|French)\b/ig, " ")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/@[\w]+/g, " ")
+
+  const details = parseDetails(name)
+  const yearMatch = name.match(/\b(19\d{2}|20\d{2})\b/)
+
+  let titlePart
+
+  if (yearMatch) {
+    titlePart = name.slice(0, yearMatch.index)
+  } else {
+    const markers = [
+      /\b(?:2160p|1080p|720p|480p|360p|4k|uhd)\b/i,
+      /\b(?:WEB[\s._-]?DL|WEB[\s._-]?RIP|BLU[\s._-]?RAY|BR[\s._-]?RIP|HDRIP|DVDRIP|HDTV|CAM|PRE[\s._-]?DVD)\b/i,
+      /\b(?:DDP?|EAC3|AC3|AAC|DTS(?:[\s._-]?HD)?|ATMOS|TRUEHD|MP3)\b/i,
+      /\b(?:X264|X265|H\.?264|H\.?265|HEVC|AVC|AV1)\b/i,
+      /\b(?:Hindi|English|Tamil|Telugu|Malayalam|Kannada|Bengali|Marathi|Gujarati|Punjabi|Korean|Japanese|Spanish|French)\b/i,
+    ]
+
+    const positions = markers
+      .map((regex) => regex.exec(name)?.index)
+      .filter((position) => position !== undefined)
+
+    titlePart = positions.length
+      ? name.slice(0, Math.min(...positions))
+      : name
+  }
+
+  titlePart = titlePart
+    .replace(/[\s._-]+$/g, "")
+    .replace(/[\[\]{}()]+/g, " ")
     .replace(/[._-]+/g, " ")
     .replace(/\s+/g, " ")
     .trim()
 
-  if (!name) return null
+  if (!titlePart) return null
 
   return {
-    title: year ? `${name} (${year[1]})` : name,
+    title: details.year ? `${titlePart} (${details.year})` : titlePart,
     details,
   }
 }
@@ -103,9 +181,8 @@ function makeCaption(movie, file) {
 }
 
 async function saveStore() {
-  const snapshot = JSON.stringify(store, null, 2)
-
   saveQueue = saveQueue.then(async () => {
+    const snapshot = JSON.stringify(store, null, 2)
     await mkdir(path.dirname(DATA_FILE), { recursive: true })
     const tempFile = `${DATA_FILE}.tmp`
     await writeFile(tempFile, snapshot, "utf8")
@@ -182,19 +259,19 @@ async function loadStore() {
 }
 
 function addMovieFile(title, file) {
+  if (file.file_unique_id) {
+    const alreadyExists = store.movies.some((movie) =>
+      movie.files.some((saved) => saved.file_unique_id === file.file_unique_id)
+    )
+    if (alreadyExists) return false
+  }
+
   const id = slugify(title)
   let movie = store.movies.find((item) => item.id === id)
 
   if (!movie) {
     movie = { id, title, files: [] }
     store.movies.push(movie)
-  }
-
-  if (file.file_unique_id) {
-    const alreadyExists = store.movies.some((item) =>
-      item.files.some((saved) => saved.file_unique_id === file.file_unique_id)
-    )
-    if (alreadyExists) return false
   }
 
   movie.files.push(file)
@@ -219,7 +296,11 @@ async function deleteExpiredMessages(bot) {
       try {
         await bot.api.deleteMessage(job.chat_id, job.message_id)
       } catch (error) {
-        console.error("[bot] Message deletion:", error.message)
+        const description = String(error?.description || error?.message || "")
+        if (!/message to delete not found|message can't be deleted|message_id_invalid/i.test(description)) {
+          remaining.push(job)
+          console.error("[bot] Message deletion:", description)
+        }
       }
     }
 
