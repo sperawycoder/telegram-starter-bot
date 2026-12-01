@@ -1,107 +1,375 @@
 
 import { InlineKeyboard } from "grammy"
-import { readFileSync } from "node:fs"
+import {
+  readFile,
+  writeFile,
+  rename,
+  mkdir,
+} from "node:fs/promises"
+import path from "node:path"
 
 const BOT_USERNAME = "stark7282_bot"
+const MOVIE_CHANNEL_ID = "-1005845095796"
+const DATA_FILE = "/data/movies.json"
+const SEED_FILE = new URL("./movies.json", import.meta.url)
 
-const movies = JSON.parse(
-  readFileSync(new URL("./movies.json", import.meta.url), "utf8")
-)
+const DELETE_AFTER_MS = 5 * 60 * 1000
+const FOOTER =
+  "⚠️ NOTE - Aagar apki Requested Movie or Series Group mein nahi hai to Contact - @smit_7282"
 
-function normalize(text) {
-  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()
+const NOT_FOUND =
+  "Sorry! Requested Movie or Series is not available it wil be coming soon !\n\n" +
+  FOOTER
+
+let store
+let loading
+let saveQueue = Promise.resolve()
+let deletionWorkerRunning = false
+
+function normalize(value = "") {
+  return String(value)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+}
+
+function slugify(value) {
+  return normalize(value).replace(/\s+/g, "-").slice(0, 70) || "movie"
+}
+
+function parseDetails(source) {
+  const text = String(source || "")
+  const details = {}
+
+  const resolution = text.match(/\b(2160p|1080p|720p|480p|360p|4k|uhd)\b/i)
+  const quality = text.match(/\b(WEB[\s.-]?DL|WEB[\s.-]?RIP|BLU[\s.-]?RAY|BR[\s.-]?RIP|HDRIP|DVDRIP|HDTV|CAM|PRE[\s.-]?DVD)\b/i)
+  const audio = text.match(/\b(DDP?[\s.-]?5\.1|EAC3|AC3|AAC|DTS(?:[\s.-]?HD)?|ATMOS|TRUEHD|MP3)\b/i)
+  const codec = text.match(/\b(X264|X265|H\.?264|H\.?265|HEVC|AVC|AV1)\b/i)
+  const language = text.match(/\b(Hindi|English|Tamil|Telugu|Malayalam|Kannada|Bengali|Marathi|Gujarati|Punjabi|Korean|Japanese|Spanish|French)\b/i)
+  const year = text.match(/\b(19\d{2}|20\d{2})\b/)
+
+  if (resolution) details.resolution = resolution[1].toUpperCase()
+  if (quality) details.quality = quality[1].replace(/[._]/g, "-").toUpperCase()
+  if (audio) details.audio = audio[1].toUpperCase()
+  if (codec) details.codec = codec[1].toUpperCase()
+  if (language) details.language = language[1]
+  if (year) details.year = year[1]
+
+  return details
+}
+
+function extractTitle(source) {
+  let name = String(source || "").split("\n")[0].trim()
+  name = name.replace(/\.(mkv|mp4|avi|mov|wmv|webm)$/i, "")
+  name = name.replace(/[\[\]{}()]/g, " ")
+
+  const year = name.match(/\b(19\d{2}|20\d{2})\b/)
+  const details = parseDetails(name)
+
+  name = name
+    .replace(/\b(19\d{2}|20\d{2})\b/g, " ")
+    .replace(/\b(2160p|1080p|720p|480p|360p|4k|uhd)\b/ig, " ")
+    .replace(/\b(WEB[\s._-]?DL|WEB[\s._-]?RIP|BLU[\s._-]?RAY|BR[\s._-]?RIP|HDRIP|DVDRIP|HDTV|CAM|PRE[\s._-]?DVD)\b/ig, " ")
+    .replace(/\b(DDP?[\s._-]?5\.1|EAC3|AC3|AAC|DTS(?:[\s._-]?HD)?|ATMOS|TRUEHD|MP3)\b/ig, " ")
+    .replace(/\b(X264|X265|H\.?264|H\.?265|HEVC|AVC|AV1)\b/ig, " ")
+    .replace(/\b(Hindi|English|Tamil|Telugu|Malayalam|Kannada|Bengali|Marathi|Gujarati|Punjabi|Korean|Japanese|Spanish|French)\b/ig, " ")
+    .replace(/[._-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+
+  if (!name) return null
+
+  return {
+    title: year ? `${name} (${year[1]})` : name,
+    details,
+  }
+}
+
+function makeCaption(movie, file) {
+  const details = file.details || {}
+  const parts = [movie.title]
+
+  for (const key of ["resolution", "quality", "audio", "codec", "language"]) {
+    if (details[key]) parts.push(details[key])
+  }
+
+  return (
+    `${parts.join(" | ")}\n\n` +
+    "NOTE - If You have Audio Problem in Movie Than Use VLC MEDIA PLAYER\n\n" +
+    "👇Must join Group 👇\n" +
+    "https://t.me/Sperawy\n\n" +
+    "⚠️ This file will be automatically deleted after 5 minutes."
+  ).slice(0, 1024)
+}
+
+async function saveStore() {
+  const snapshot = JSON.stringify(store, null, 2)
+
+  saveQueue = saveQueue.then(async () => {
+    await mkdir(path.dirname(DATA_FILE), { recursive: true })
+    const tempFile = `${DATA_FILE}.tmp`
+    await writeFile(tempFile, snapshot, "utf8")
+    await rename(tempFile, DATA_FILE)
+  })
+
+  return saveQueue
+}
+
+async function loadStore() {
+  if (store) return store
+  if (loading) return loading
+
+  loading = (async () => {
+    await mkdir(path.dirname(DATA_FILE), { recursive: true })
+
+    try {
+      const saved = JSON.parse(await readFile(DATA_FILE, "utf8"))
+
+      if (Array.isArray(saved)) {
+        store = { movies: [], pendingDeletions: [] }
+      } else {
+        store = {
+          movies: Array.isArray(saved.movies) ? saved.movies : [],
+          pendingDeletions: Array.isArray(saved.pendingDeletions)
+            ? saved.pendingDeletions
+            : [],
+        }
+      }
+    } catch {
+      store = { movies: [], pendingDeletions: [] }
+    }
+
+    if (store.movies.length === 0) {
+      try {
+        const seed = JSON.parse(await readFile(SEED_FILE, "utf8"))
+        const oldMovies = Array.isArray(seed) ? seed : seed.movies || []
+
+        for (const old of oldMovies) {
+          if (!old.title || !old.file_id) continue
+
+          const parsed = extractTitle(old.title)
+          const title = old.title
+          const id = slugify(title)
+
+          let movie = store.movies.find((item) => item.id === id)
+          if (!movie) {
+            movie = { id, title, files: [] }
+            store.movies.push(movie)
+          }
+
+          movie.files.push({
+            type: old.type || "video",
+            file_id: old.file_id,
+            file_unique_id: old.file_unique_id || null,
+            details: parsed?.details || {},
+          })
+        }
+
+        if (store.movies.length) await saveStore()
+      } catch (error) {
+        console.error("[bot] Could not read seed movie list:", error.message)
+      }
+    }
+
+    return store
+  })()
+
+  try {
+    return await loading
+  } finally {
+    loading = null
+  }
+}
+
+function addMovieFile(title, file) {
+  const id = slugify(title)
+  let movie = store.movies.find((item) => item.id === id)
+
+  if (!movie) {
+    movie = { id, title, files: [] }
+    store.movies.push(movie)
+  }
+
+  if (file.file_unique_id) {
+    const alreadyExists = store.movies.some((item) =>
+      item.files.some((saved) => saved.file_unique_id === file.file_unique_id)
+    )
+    if (alreadyExists) return false
+  }
+
+  movie.files.push(file)
+  return true
+}
+
+async function deleteExpiredMessages(bot) {
+  if (deletionWorkerRunning) return
+  deletionWorkerRunning = true
+
+  try {
+    await loadStore()
+    const now = Date.now()
+    const remaining = []
+
+    for (const job of store.pendingDeletions) {
+      if (job.delete_at > now) {
+        remaining.push(job)
+        continue
+      }
+
+      try {
+        await bot.api.deleteMessage(job.chat_id, job.message_id)
+      } catch (error) {
+        console.error("[bot] Message deletion:", error.message)
+      }
+    }
+
+    if (remaining.length !== store.pendingDeletions.length) {
+      store.pendingDeletions = remaining
+      await saveStore()
+    }
+  } catch (error) {
+    console.error("[bot] Deletion worker:", error.message)
+  } finally {
+    deletionWorkerRunning = false
+  }
+}
+
+async function sendMovieFile(ctx, movie, file) {
+  const caption = makeCaption(movie, file)
+  let sent
+
+  if (file.type === "video") {
+    sent = await ctx.api.sendVideo(ctx.chat.id, file.file_id, { caption })
+  } else if (file.type === "document") {
+    sent = await ctx.api.sendDocument(ctx.chat.id, file.file_id, { caption })
+  } else {
+    console.error("[bot] Unsupported stored file type:", file.type)
+    return false
+  }
+
+  store.pendingDeletions.push({
+    chat_id: ctx.chat.id,
+    message_id: sent.message_id,
+    delete_at: Date.now() + DELETE_AFTER_MS,
+  })
+
+  await saveStore()
+  return true
 }
 
 export function registerCommands(bot) {
+  bot.use(async (ctx, next) => {
+    await loadStore()
+    await next()
+  })
 
-  // Start command and private movie delivery
+  setInterval(() => {
+    deleteExpiredMessages(bot)
+  }, 15000)
+
   bot.command("start", async (ctx) => {
     const payload = String(ctx.match || "").trim()
-    const match = payload.match(/^movie_(\d+)$/)
+    const match = payload.match(/^movie_([a-z0-9-]+)$/i)
 
     if (match && ctx.chat.type === "private") {
-      const index = Number(match[1])
-      const movie = movies[index]
+      const movie = store.movies.find((item) => item.id === match[1])
 
-      if (!movie) {
-        return ctx.reply("Sorry, this movie was not found.")
+      if (!movie) return ctx.reply("Sorry, this movie was not found.")
+      if (!movie.files.length) return ctx.reply("Movie files are not available yet.")
+
+      let sentCount = 0
+
+      for (const file of movie.files) {
+        try {
+          if (await sendMovieFile(ctx, movie, file)) sentCount++
+        } catch (error) {
+          console.error("[bot] Could not send movie file:", error.message)
+        }
       }
 
-      if (!movie.file_id) {
-        return ctx.reply("Movie file ID is not available yet.")
-      }
-
-      const caption = movie.caption || ""
-
-      if (movie.type === "video") {
-        await ctx.api.sendVideo(ctx.chat.id, movie.file_id, {
-          caption
-        })
-      } else if (movie.type === "document") {
-        await ctx.api.sendDocument(ctx.chat.id, movie.file_id, {
-          caption
-        })
-      } else if (movie.type === "photo") {
-        await ctx.api.sendPhoto(ctx.chat.id, movie.file_id, {
-          caption
-        })
-      } else {
-        return ctx.reply("Unsupported file type.")
+      if (sentCount === 0) {
+        return ctx.reply("Sorry, movie files could not be sent. Please try again later.")
       }
 
       return
     }
 
     return ctx.reply(
-      `Hi ${ctx.from?.first_name ?? "there"}! I am your movie bot. Send /help to see commands.`,
-      { reply_markup: new InlineKeyboard().text("Ping me", "ping") }
+      `Hi ${ctx.from?.first_name ?? "there"}! I am your movie bot. Send /help to see commands.`
     )
   })
 
-  // Help command
   bot.command("help", (ctx) =>
-    ctx.reply(
-      "Commands:\n/start - Start bot\n/help - Show help\n/ping - Check bot\n/id - Show IDs"
-    )
+    ctx.reply("Send a movie name in the group to search the available movie files.")
   )
 
-  // Ping command
-  bot.command("ping", (ctx) => ctx.reply("pong"))
-
-  // ID command
   bot.command("id", (ctx) =>
-    ctx.reply(`Chat ID: ${ctx.chat.id}\nUser ID: ${ctx.from?.id ?? "unknown"}`)
+    ctx.reply(`Chat ID: ${ctx.chat.id}`)
   )
 
-  // Ping button
-  bot.callbackQuery("ping", (ctx) =>
-    ctx.answerCallbackQuery({ text: "pong" })
-  )
+  bot.on("channel_post", async (ctx) => {
+    if (String(ctx.chat.id) !== MOVIE_CHANNEL_ID) return
 
-  // Movie search in groups
+    const post = ctx.channelPost
+    const media = post.video || post.document
+
+    if (!media) return
+
+    const type = post.video ? "video" : "document"
+    const sourceName = type === "document"
+      ? media.file_name || post.caption || ""
+      : post.caption || media.file_name || ""
+
+    const parsed = extractTitle(sourceName)
+
+    if (!parsed) {
+      console.error("[bot] Channel file skipped: could not identify its title.")
+      return
+    }
+
+    const added = addMovieFile(parsed.title, {
+      type,
+      file_id: media.file_id,
+      file_unique_id: media.file_unique_id,
+      details: parsed.details,
+    })
+
+    if (added) {
+      await saveStore()
+      console.log(`[bot] Added ${type}: ${parsed.title}`)
+    } else {
+      console.log("[bot] Duplicate file skipped:", parsed.title)
+    }
+  })
+
   bot.on("message:text", async (ctx) => {
     if (ctx.chat.type === "private") return
 
     const query = normalize(ctx.message.text)
-
     if (!query || query.startsWith("/")) return
 
-    const matches = movies
-      .map((movie, index) => ({ movie, index }))
-      .filter(({ movie }) =>
-        normalize(movie.title).includes(query) ||
-        query.includes(normalize(movie.title))
-      )
+    const matches = store.movies
+      .filter((movie) => normalize(movie.title).includes(query))
       .slice(0, 5)
 
-    if (matches.length === 0) return
+    if (matches.length === 0) {
+      return ctx.reply(NOT_FOUND)
+    }
 
-    const reply = matches.map(({ movie, index }) =>
-      `${movie.title}\nhttps://t.me/${BOT_USERNAME}?start=movie_${index}`
-    ).join("\n\n")
+    const keyboard = new InlineKeyboard()
+    const lines = []
 
-    await ctx.reply(
-      "Movie found! Open the link below to receive it privately:\n\n" + reply
-    )
+    for (const movie of matches) {
+      lines.push(`Title: ${movie.title}`)
+      keyboard
+        .url("👉👉 Download now 👈👈", `https://t.me/${BOT_USERNAME}?start=movie_${movie.id}`)
+        .row()
+    }
+
+    lines.push(FOOTER)
+
+    await ctx.reply(lines.join("\n\n"), {
+      reply_markup: keyboard,
+    })
   })
 }
