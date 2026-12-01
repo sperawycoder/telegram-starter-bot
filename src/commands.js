@@ -1,5 +1,4 @@
 
-import { InlineKeyboard } from "grammy"
 import {
   readFile,
   writeFile,
@@ -437,20 +436,31 @@ export function registerCommands(bot) {
       return ctx.reply(NOT_FOUND)
     }
 
-    const keyboard = new InlineKeyboard()
+    const escapeHtml = (value) =>
+      String(value).replace(/[&<>"']/g, (char) => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[char])
+
     const lines = []
 
     for (const movie of matches) {
-      lines.push(`Title: ${movie.title}`)
-      keyboard
-        .url("👉👉 Download now 👈👈", `https://t.me/${BOT_USERNAME}?start=movie_${movie.id}`)
-        .row()
+      const link = `https://t.me/${BOT_USERNAME}?start=movie_${movie.id}`
+
+      lines.push(
+        `Title: ${escapeHtml(movie.title)}\n` +
+        `👉👉 <a href="${link}">Download now</a> 👈👈`
+      )
     }
 
-    lines.push(FOOTER)
+    lines.push(escapeHtml(FOOTER))
 
     await ctx.reply(lines.join("\n\n"), {
-      reply_markup: keyboard,
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
     })
   })
 }
