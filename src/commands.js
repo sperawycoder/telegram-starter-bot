@@ -1,627 +1,579 @@
-
-import { InlineKeyboard } from "grammy"
-import {
-  readFile,
-  writeFile,
-  rename,
-  mkdir,
-} from "node:fs/promises"
+import { readFile, writeFile, rename, mkdir, copyFile } from "node:fs/promises"
 import path from "node:path"
+import { randomBytes } from "node:crypto"
 
 const BOT_USERNAME = "stark7282_bot"
 const MOVIE_CHANNEL_ID = "-1005845095796"
 const DATA_FILE = "/data/movies.json"
 const SEED_FILE = new URL("./movies.json", import.meta.url)
-
 const DELETE_AFTER_MS = 5 * 60 * 1000
-
-const FOOTER =
-  "⚠️ NOTE - Aagar apki Requested Movie or Series Group mein nahi hai to Contact - @smit_7282"
-
-const NOT_FOUND =
-  "Sorry ! i can't found\n" +
-  "🔎 Please double-check the spelling or try another keyword.\n" +
-  FOOTER
+const DELETE_INTERVAL_MS = 15 * 1000
+const MAX_MOVIE_RESULTS = 5
+const MAX_SEASONS_PER_GROUP = 5
+const FOOTER = "⚠️ NOTE - Aagar apki Requested Movie or Series Group mein nahi hai to Contact - @smit_7282"
+const NOT_FOUND = "Sorry ! i can't found\n🔎 Please double-check the spelling or try another keyword.\n" + FOOTER
+const LANGUAGE_PATTERN = String.raw`Hindi|English|Tamil|Telugu|Malayalam|Kannada|Bengali|Marathi|Gujarati|Punjabi|Korean|Japanese|Spanish|French`
+const EXTENSION_RE = /\.(mkv|mp4|avi|mov|wmv|webm|m4v)$/i
 
 let store
 let loading
 let saveQueue = Promise.resolve()
 let deletionWorkerRunning = false
+let deletionTimerStarted = false
 
 function normalize(value = "") {
   return String(value)
+    .normalize("NFKC")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim()
+    .replace(/\s+/g, " ")
+}
+
+function stripLeadingArticle(value) {
+  return String(value).replace(/^(?:the|a|an)\s+/i, "").trim()
 }
 
 function slugify(value) {
-  return normalize(value).replace(/\s+/g, "-").slice(0, 50) || "movie"
+  return normalize(value).replace(/\s+/g, "-").slice(0, 42) || "item"
+}
+
+function uniqueId(prefix = "g") {
+  return `${prefix}-${randomBytes(6).toString("hex")}`
 }
 
 function cleanSource(source) {
   return String(source || "")
     .split("\n")[0]
-    .replace(/\.(mkv|mp4|avi|mov|wmv|webm)$/i, "")
+    .replace(EXTENSION_RE, "")
     .replace(/https?:\/\/\S+/gi, " ")
-    .replace(/@[\w]+/g, " ")
+    // Remove an uploader tag only when it is a leading filename prefix.
+    .replace(/^\s*@[^\s_]+[._-]+/i, " ")
     .replace(/^\s*\[(?:TIF|NF|ORG|HDHUB|MKVCINEMAS)[^\]]*\]\s*/i, " ")
     .replace(/^\s*(?:TIF|HDHUB4U|MKVCINEMAS)\s*[._-]+/i, " ")
+    .replace(/_/g, " ")
+    .replace(/\s+/g, " ")
     .trim()
 }
-
-const LANGUAGE_REGEX =
-  /\b(Hindi|English|Tamil|Telugu|Malayalam|Kannada|Bengali|Marathi|Gujarati|Punjabi|Korean|Japanese|Spanish|French)\b/ig
 
 function parseDetails(source) {
   const text = String(source || "")
   const details = {}
-
   const resolution = text.match(/\b(2160p|1080p|720p|480p|360p|4k|uhd)\b/i)
-
-  const quality = text.match(
-    /\b(WEB[\s._-]?DL|WEB[\s._-]?RIP|BLU[\s._-]?RAY|BR[\s._-]?RIP|HDRIP|DVDRIP|HDTV|CAM|PRE[\s._-]?DVD)\b/i
-  )
-
-  const audioMatches = [...text.matchAll(
-    /\b(DDP?|EAC3|AC3|AAC|DTS(?:[\s._-]?HD)?|ATMOS|TRUEHD|MP3)(?:[\s._-]*(2\.0|5\.1|7\.1))?\b/ig
-  )]
-
-  const codecMatches = [...text.matchAll(
-    /\b(X264|X265|H\.?264|H\.?265|HEVC|AVC|AV1)\b/ig
-  )]
-
-  const languageMatches = [...text.matchAll(LANGUAGE_REGEX)]
+  const quality = text.match(/\b(WEB[\s._-]?DL|WEB[\s._-]?RIP|BLU[\s._-]?RAY|BR[\s._-]?RIP|HDRIP|DVDRIP|HDTV|CAM|PRE[\s._-]?DVD)\b/i)
+  const audio = text.match(/\b(DDP?|EAC3|AC3|AAC|DTS(?:[\s._-]?HD)?|ATMOS|TRUEHD|MP3)(?:[\s._-]*(2\.0|5\.1|7\.1))?\b/i)
+  const codecs = [...text.matchAll(/\b(X264|X265|H\.?264|H\.?265|HEVC|AVC|AV1)\b/ig)]
+  const languages = [...text.matchAll(new RegExp(`\\b(${LANGUAGE_PATTERN})\\b`, "ig"))]
+  const year = text.match(/\b(19\d{2}|20\d{2})\b/)
 
   if (resolution) {
     const value = resolution[1].toLowerCase()
-    details.resolution =
-      value === "4k" ? "4K" :
-      value === "uhd" ? "UHD" : value
+    details.resolution = value === "4k" ? "4K" : value === "uhd" ? "UHD" : value
   }
-
   if (quality) {
     const q = quality[1].replace(/[\s._]+/g, "-").toUpperCase()
-    const names = {
-      "WEB-DL": "WEB-DL",
-      "WEB-RIP": "WEBRip",
-      "BLU-RAY": "BluRay",
-      "BR-RIP": "BRRip",
-      HDRIP: "HDRip",
-      DVDRIP: "DVDRip",
-      HDTV: "HDTV",
-      CAM: "CAM",
-      "PRE-DVD": "PreDVD",
-    }
+    const names = { "WEB-DL": "WEB-DL", WEBDL: "WEB-DL", "WEB-RIP": "WEBRip", WEBRIP: "WEBRip", "BLU-RAY": "BluRay", BLURAY: "BluRay", "BR-RIP": "BRRip", BRRIP: "BRRip", HDRIP: "HDRip", DVDRIP: "DVDRip", HDTV: "HDTV", CAM: "CAM", "PRE-DVD": "PreDVD", PREDVD: "PreDVD" }
     details.quality = names[q] || q
   }
-
-  if (audioMatches.length) {
-    const audio = audioMatches[0]
+  if (audio) {
     const name = audio[1].toUpperCase().replace(/[._-]/g, "")
     details.audio = name + (audio[2] ? ` ${audio[2]}` : "")
   }
-
-  if (codecMatches.length) {
-    const names = codecMatches.map((match) => {
-      const value = match[1].toUpperCase().replace(/\./g, "")
-      if (value === "X265") return "x265"
-      if (value === "X264") return "x264"
-      if (value === "H264") return "H.264"
-      if (value === "H265") return "H.265"
-      return value
-    })
-    details.codec = [...new Set(names)].join(" / ")
+  if (codecs.length) {
+    details.codec = [...new Set(codecs.map((m) => {
+      const v = m[1].toUpperCase().replace(/\./g, "")
+      if (v === "X265") return "x265"
+      if (v === "X264") return "x264"
+      if (v === "H264") return "H.264"
+      if (v === "H265") return "H.265"
+      return v
+    }))].join(" / ")
   }
-
-  if (languageMatches.length) {
-    details.language = [
-      ...new Set(
-        languageMatches.map(
-          (match) =>
-            match[1][0].toUpperCase() +
-            match[1].slice(1).toLowerCase()
-        )
-      ),
-    ].join(" / ")
+  if (languages.length) {
+    details.language = [...new Set(languages.map((m) => m[1][0].toUpperCase() + m[1].slice(1).toLowerCase()))].join(" / ")
   }
-
-  const year = text.match(/\b(19\d{2}|20\d{2})\b/)
   if (year) details.year = year[1]
-
   return details
+}
+
+function parseSeasonEpisode(name) {
+  const text = String(name || "")
+  const patterns = [
+    /\bS(\d{1,2})\s*E(\d{1,3})(?:\s*(?:-|to)\s*(?:S\d{1,2}\s*)?E?(\d{1,3}))?\b/i,
+    /\bS(\d{1,2})\s*Ep\s*(\d{1,3})(?:\s*(?:-|to)\s*(?:Ep\s*)?(\d{1,3}))?\b/i,
+    /\bSeason\s*(\d{1,2})\s*(?:Episode|Ep)\s*(\d{1,3})(?:\s*(?:-|to)\s*(?:Episode|Ep)?\s*(\d{1,3}))?\b/i,
+    /\b(\d{1,2})x(\d{1,3})(?:\s*(?:-|to)\s*(\d{1,3}))?\b/i,
+  ]
+  for (const regex of patterns) {
+    const match = regex.exec(text)
+    if (match) return { season: Number(match[1]), episodeStart: Number(match[2]), episodeEnd: match[3] ? Number(match[3]) : Number(match[2]), index: match.index, length: match[0].length, raw: match[0] }
+  }
+  const seasonOnly = /\b(?:S(\d{1,2})|Season\s*(\d{1,2}))(?:\s*(?:Complete|Full|Pack|All\s*Episodes))?\b/i.exec(text)
+  if (seasonOnly) return { season: Number(seasonOnly[1] || seasonOnly[2]), episodeStart: null, episodeEnd: null, index: seasonOnly.index, length: seasonOnly[0].length, raw: seasonOnly[0] }
+  return null
 }
 
 function extractTitle(source) {
   const name = cleanSource(source)
   if (!name) return null
-
   const details = parseDetails(name)
+  const seasonInfo = parseSeasonEpisode(name)
 
-  // Web-series episode: Better Call Saul S01E01 -> Better Call Saul S01
-  const episodeMatch = name.match(/\b(S\d{1,2})\s*E\d{1,3}\b/i)
-  const seasonMatch = name.match(/\bS\d{1,2}\b/i)
-
-  if (episodeMatch || seasonMatch) {
-    const marker = episodeMatch || seasonMatch
-    const prefix = name.slice(0, marker.index)
-
-    const seriesName = prefix
+  if (seasonInfo) {
+    const seriesName = name.slice(0, seasonInfo.index)
       .replace(/[\s._-]+$/g, "")
       .replace(/[._-]+/g, " ")
       .replace(/\s+/g, " ")
       .trim()
-
     if (seriesName) {
-      const season = marker[1].toUpperCase()
       return {
-        title: `${seriesName} ${season}`,
-        episode: episodeMatch
-          ? episodeMatch[0].replace(/\s+/g, "").toUpperCase()
-          : null,
+        kind: "series",
+        title: seriesName,
+        season: seasonInfo.season,
+        episodeStart: seasonInfo.episodeStart,
+        episodeEnd: seasonInfo.episodeEnd,
+        episode: seasonInfo.episodeStart == null ? null : `S${String(seasonInfo.season).padStart(2, "0")}E${String(seasonInfo.episodeStart).padStart(2, "0")}${seasonInfo.episodeEnd !== seasonInfo.episodeStart ? `-E${String(seasonInfo.episodeEnd).padStart(2, "0")}` : ""}`,
         details,
       }
     }
   }
 
   const yearMatch = name.match(/\b(19\d{2}|20\d{2})\b/)
-
-  const markers = [
+  const markerPatterns = [
     /\b(?:2160p|1080p|720p|480p|360p|4k|uhd)\b/i,
     /\b(?:WEB[\s._-]?DL|WEB[\s._-]?RIP|BLU[\s._-]?RAY|BR[\s._-]?RIP|HDRIP|DVDRIP|HDTV|CAM|PRE[\s._-]?DVD)\b/i,
     /\b(?:DDP?|EAC3|AC3|AAC|DTS(?:[\s._-]?HD)?|ATMOS|TRUEHD|MP3)\b/i,
     /\b(?:X264|X265|H\.?264|H\.?265|HEVC|AVC|AV1)\b/i,
-    LANGUAGE_REGEX,
+    new RegExp(`\\b(?:${LANGUAGE_PATTERN})\\b`, "i"),
+    /\b(?:ESubs?|ORG|NF|AMZN|DSNP|HDR|DV|UNCUT|PROPER|REPACK)\b/i,
   ]
-
-  const positions = markers
-    .map((regex) => regex.exec(name)?.index)
-    .filter((position) => position !== undefined)
-
-  let titlePart
-
-  if (yearMatch) {
-    titlePart = name.slice(0, yearMatch.index)
-  } else {
-    titlePart = positions.length
-      ? name.slice(0, Math.min(...positions))
-      : name
-  }
-
-  titlePart = titlePart
-    .replace(/[\s._-]+$/g, "")
-    .replace(/[\[\]{}()]+/g, " ")
-    .replace(/[._-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-
+  const positions = markerPatterns.map((re) => re.exec(name)?.index).filter((v) => v !== undefined)
+  let titlePart = yearMatch ? name.slice(0, yearMatch.index) : positions.length ? name.slice(0, Math.min(...positions)) : name
+  titlePart = titlePart.replace(/[\s._-]+$/g, "").replace(/[\[\]{}()]+/g, " ").replace(/[._-]+/g, " ").replace(/\s+/g, " ").trim()
   if (!titlePart) return null
-
-  return {
-    title: details.year
-      ? `${titlePart} (${details.year})`
-      : titlePart,
-    episode: null,
-    details,
-  }
+  return { kind: "movie", title: details.year ? `${titlePart} (${details.year})` : titlePart, season: null, episodeStart: null, episodeEnd: null, episode: null, details }
 }
 
-function makeCaption(movie, file) {
+function makeCaption(item, file) {
   const details = file.details || {}
-  const parts = [movie.title]
+  const fields = [item.title]
+  for (const key of ["resolution", "quality", "audio", "codec", "language"]) if (details[key]) fields.push(details[key])
+  const heading = fields.join(" | ")
+  const footer = "\n\nNOTE - If You have Audio Problem in Movie Than Use VLC MEDIA PLAYER\n\n👇Must join Group 👇\nhttps://t.me/Sperawy\n\n⚠️ This file will be automatically deleted after 5 minutes."
+  const maxHeading = Math.max(0, 1024 - footer.length)
+  return heading.slice(0, maxHeading) + footer
+}
 
-  if (file.episode) parts.push(file.episode)
-
-  for (const key of [
-    "resolution",
-    "quality",
-    "audio",
-    "codec",
-    "language",
-  ]) {
-    if (details[key]) parts.push(details[key])
+function ensureStoreShape(value) {
+  if (Array.isArray(value)) return { version: 2, movies: value, series: [], groups: [], legacyLinks: {}, pendingDeletions: [] }
+  const source = value && typeof value === "object" ? value : {}
+  return {
+    version: 2,
+    movies: Array.isArray(source.movies) ? source.movies : [],
+    series: Array.isArray(source.series) ? source.series : [],
+    groups: Array.isArray(source.groups) ? source.groups : [],
+    legacyLinks: source.legacyLinks && typeof source.legacyLinks === "object" ? source.legacyLinks : {},
+    pendingDeletions: Array.isArray(source.pendingDeletions) ? source.pendingDeletions : [],
   }
-
-  return (
-    `${parts.join(" | ")}\n\n` +
-    "NOTE - If You have Audio Problem in Movie Than Use VLC MEDIA PLAYER\n\n" +
-    "👇Must join Group 👇\n" +
-    "https://t.me/Sperawy\n\n" +
-    "⚠️ This file will be automatically deleted after 5 minutes."
-  ).slice(0, 1024)
 }
 
 async function saveStore() {
-  saveQueue = saveQueue.then(async () => {
-    const snapshot = JSON.stringify(store, null, 2)
+  const operation = async () => {
     await mkdir(path.dirname(DATA_FILE), { recursive: true })
+    const snapshot = JSON.stringify(store, null, 2)
     const tempFile = `${DATA_FILE}.tmp`
     await writeFile(tempFile, snapshot, "utf8")
     await rename(tempFile, DATA_FILE)
-  })
-
+  }
+  saveQueue = saveQueue.catch((error) => {
+    console.error("[bot] Previous database save failed:", error.message)
+  }).then(operation)
   return saveQueue
 }
 
 function sameFile(a, b) {
-  if (
-    a.file_unique_id &&
-    b.file_unique_id &&
-    a.file_unique_id === b.file_unique_id
-  ) return true
-
+  if (a.file_unique_id && b.file_unique_id && a.file_unique_id === b.file_unique_id) return true
   return Boolean(a.file_id && b.file_id && a.file_id === b.file_id)
 }
 
-function mergeMovieFile(movie, file) {
-  const existing = movie.files.find((saved) => sameFile(saved, file))
-
+function mergeFile(files, file) {
+  const existing = files.find((saved) => sameFile(saved, file))
   if (existing) {
-    existing.details = {
-      ...(existing.details || {}),
-      ...(file.details || {}),
-    }
-    if (file.episode) existing.episode = file.episode
-    if (file.file_unique_id) {
-      existing.file_unique_id = file.file_unique_id
-    }
+    existing.details = { ...(existing.details || {}), ...(file.details || {}) }
+    for (const key of ["season", "episodeStart", "episodeEnd", "episode"]) if (file[key] != null) existing[key] = file[key]
+    if (file.file_unique_id) existing.file_unique_id = file.file_unique_id
     return false
   }
-
-  movie.files.push(file)
+  files.push(file)
   return true
 }
 
-function addMovieFile(title, file) {
-  const id = slugify(title)
-  let movie = store.movies.find((item) => item.id === id)
+function findMovie(title) {
+  const key = normalize(title)
+  return store.movies.find((m) => normalize(m.title) === key)
+}
 
+function addMovieFile(title, file) {
+  let movie = findMovie(title)
   if (!movie) {
+    const base = slugify(title)
+    let id = base
+    let suffix = 2
+    while (store.movies.some((m) => m.id === id)) id = `${base}-${suffix++}`
     movie = { id, title, files: [] }
     store.movies.push(movie)
   }
-
-  return mergeMovieFile(movie, file)
+  return mergeFile(movie.files, file)
 }
 
-function mergeExistingMovies() {
-  const merged = []
+function findSeries(title) {
+  const key = normalize(title)
+  return store.series.find((s) => normalize(s.title) === key)
+}
 
-  for (const oldMovie of store.movies) {
-    if (!oldMovie || !oldMovie.title) continue
+function addSeriesFile(title, file) {
+  let series = findSeries(title)
+  if (!series) {
+    series = { id: `s-${slugify(title)}-${randomBytes(3).toString("hex")}`, title, seasons: [] }
+    store.series.push(series)
+  }
+  let season = series.seasons.find((s) => s.number === file.season)
+  if (!season) {
+    season = { number: file.season, files: [] }
+    series.seasons.push(season)
+    series.seasons.sort((a, b) => a.number - b.number)
+  }
+  return mergeFile(season.files, file)
+}
 
-    const parsed = extractTitle(oldMovie.title)
-    const title = parsed?.title || oldMovie.title
-    const id = slugify(title)
+function migrateLegacyMovies() {
+  const oldMovies = store.movies
+  store.movies = []
+  store.legacyLinks = { ...store.legacyLinks }
 
-    let movie = merged.find((item) => item.id === id)
+  for (const old of oldMovies) {
+    if (!old || !old.title) continue
+    const parsedTitle = extractTitle(old.title)
+    const files = Array.isArray(old.files) ? old.files : old.file_id ? [old] : []
+    let canonicalMovie = null
+    let migratedSeriesRecord = null
 
-    if (!movie) {
-      movie = { id, title, files: [] }
-      merged.push(movie)
-    }
-
-    for (const oldFile of oldMovie.files || []) {
+    for (const oldFile of files) {
+      const fileName = oldFile.file_name || oldFile.filename
+      const parsed = fileName ? extractTitle(fileName) : null
+      const inferred = parsed?.kind === "series" ? parsed : parsedTitle
       const file = {
         ...oldFile,
-        details: {
-          ...(parsed?.details || {}),
-          ...(oldFile.details || {}),
-        },
-        episode: oldFile.episode || parsed?.episode || null,
+        details: { ...(inferred?.details || {}), ...(oldFile.details || {}) },
+        episode: oldFile.episode || inferred?.episode || null,
+        season: oldFile.season ?? inferred?.season ?? null,
+        episodeStart: oldFile.episodeStart ?? inferred?.episodeStart ?? null,
+        episodeEnd: oldFile.episodeEnd ?? inferred?.episodeEnd ?? null,
       }
-      mergeMovieFile(movie, file)
+
+      if (inferred?.kind === "series" || file.season != null) {
+        const seriesTitle = parsedTitle?.title || inferred?.title
+        if (!seriesTitle) continue
+        addSeriesFile(seriesTitle, file)
+        migratedSeriesRecord = findSeries(seriesTitle)
+      } else {
+        const movieTitle = parsedTitle?.title || old.title
+        const existedBefore = Boolean(findMovie(movieTitle))
+        addMovieFile(movieTitle, file)
+        canonicalMovie = findMovie(movieTitle)
+        if (old.id && canonicalMovie && !existedBefore) {
+          const conflicting = store.movies.find((other) => other !== canonicalMovie && other.id === old.id)
+          if (!conflicting && !store.groups.some((g) => g.id === old.id)) canonicalMovie.id = old.id
+        }
+      }
+    }
+
+    // Preserve every previous movie_<id> deep link when duplicate records merge.
+    if (old.id && canonicalMovie) {
+      store.legacyLinks[old.id] = { type: "movie", id: canonicalMovie.id }
+    } else if (old.id && migratedSeriesRecord) {
+      store.legacyLinks[old.id] = { type: "series", id: migratedSeriesRecord.id }
     }
   }
-
-  store.movies = merged
 }
 
 async function loadStore() {
   if (store) return store
   if (loading) return loading
-
   loading = (async () => {
     await mkdir(path.dirname(DATA_FILE), { recursive: true })
-
     let saved
-
     try {
       saved = JSON.parse(await readFile(DATA_FILE, "utf8"))
     } catch (error) {
-      if (error.code !== "ENOENT") {
-        throw new Error(
-          "Could not read movies database. Existing data was not overwritten."
-        )
-      }
+      if (error.code !== "ENOENT") throw new Error("Could not read movies database. Existing data was not overwritten.")
       saved = []
     }
-
-    if (Array.isArray(saved)) {
-      store = { movies: [], pendingDeletions: [] }
-    } else {
-      store = {
-        movies: Array.isArray(saved.movies) ? saved.movies : [],
-        pendingDeletions: Array.isArray(saved.pendingDeletions)
-          ? saved.pendingDeletions
-          : [],
+    store = ensureStoreShape(saved)
+    const before = JSON.stringify(store)
+    const isLegacyDatabase = Array.isArray(saved) || (saved && Number(saved.version || 0) < 2)
+    const hasLegacyContent = Array.isArray(saved)
+      ? saved.length > 0
+      : Boolean(saved && (saved.movies?.length || saved.series?.length))
+    if (isLegacyDatabase && hasLegacyContent) {
+      const backupFile = `${DATA_FILE}.pre-v2.bak`
+      try {
+        await readFile(backupFile)
+      } catch {
+        try { await copyFile(DATA_FILE, backupFile) }
+        catch (error) { console.error("[bot] Could not create pre-migration backup:", error.message) }
       }
     }
+    migrateLegacyMovies()
 
-    const original = JSON.stringify(store)
+    // Normalize existing series records without discarding their Telegram file IDs.
+    for (const series of store.series) {
+      if (!series || !series.title) continue
+      if (!Array.isArray(series.seasons)) series.seasons = []
+      for (const season of series.seasons) {
+        if (!Array.isArray(season.files)) season.files = []
+      }
+    }
+    store.pendingDeletions = store.pendingDeletions.filter(
+      (job) => job && job.chat_id != null && Number.isInteger(Number(job.message_id)) && Number.isFinite(Number(job.delete_at))
+    )
 
-    mergeExistingMovies()
-
-    // Seed is imported only when the persistent database is empty.
-    if (store.movies.length === 0) {
+    // Import the seed only when the live catalog has no content.
+    const hasContent = store.movies.some((m) => m.files?.length) || store.series.some((s) => s.seasons?.some((x) => x.files?.length))
+    if (!hasContent) {
       try {
         const seed = JSON.parse(await readFile(SEED_FILE, "utf8"))
-        const oldMovies = Array.isArray(seed)
-          ? seed
-          : seed.movies || []
-
-        for (const old of oldMovies) {
-          if (!old.title || !old.file_id) continue
-
+        const items = Array.isArray(seed) ? seed : Array.isArray(seed.movies) ? seed.movies : []
+        for (const old of items) {
+          if (!old?.title || !old.file_id) continue
           const parsed = extractTitle(old.title)
-          const title = parsed?.title || old.title
-
-          addMovieFile(title, {
-            type: old.type || "video",
-            file_id: old.file_id,
-            file_unique_id: old.file_unique_id || null,
-            details: parsed?.details || {},
-            episode: parsed?.episode || null,
-          })
+          const file = { type: old.type || "video", file_id: old.file_id, file_unique_id: old.file_unique_id || null, details: parsed?.details || {}, episode: parsed?.episode || null, season: parsed?.season ?? null, episodeStart: parsed?.episodeStart ?? null, episodeEnd: parsed?.episodeEnd ?? null }
+          if (parsed?.kind === "series") addSeriesFile(parsed.title, file)
+          else addMovieFile(parsed?.title || old.title, file)
         }
       } catch (error) {
         console.error("[bot] Could not read seed movie list:", error.message)
       }
     }
-
-    if (JSON.stringify(store) !== original) {
-      await saveStore()
-    }
-
+    if (JSON.stringify(store) !== before) await saveStore()
     return store
   })()
+  try { return await loading } finally { loading = null }
+}
 
-  try {
-    return await loading
-  } finally {
-    loading = null
+function allSeriesSeasons(series) {
+  return (series.seasons || []).filter((s) => Array.isArray(s.files) && s.files.length).sort((a, b) => a.number - b.number)
+}
+
+function getOrCreateGroup(series, seasons) {
+  const seasonNumbers = seasons.map((s) => s.number)
+  const signature = `${series.id}:${seasonNumbers.join(",")}`
+  let group = store.groups.find((g) => g.signature === signature)
+  if (!group) {
+    group = { id: uniqueId("g"), seriesId: series.id, title: series.title, seasons: seasonNumbers, signature }
+    store.groups.push(group)
   }
+  return group
+}
+
+function getSeriesGroups(series) {
+  const seasons = allSeriesSeasons(series)
+  const groups = []
+  for (let i = 0; i < seasons.length; i += MAX_SEASONS_PER_GROUP) {
+    const chunk = seasons.slice(i, i + MAX_SEASONS_PER_GROUP)
+    if (chunk.length) groups.push({ group: getOrCreateGroup(series, chunk), seasons: chunk })
+  }
+  return groups
+}
+
+function searchScore(title, query) {
+  const a0 = normalize(title)
+  const b0 = normalize(query)
+  if (!a0 || !b0) return 0
+  const a = stripLeadingArticle(a0)
+  const b = stripLeadingArticle(b0)
+  if (a === b) return 120
+  // Treat spaced and unspaced title variants (e.g. Lunch Box / Lunchbox) alike.
+  if (a.replace(/\s/g, "") === b.replace(/\s/g, "")) return 110
+  // A numbered sequel query must not return the unnumbered original title.
+  if (/\s\d+$/.test(b) && a !== b) return 0
+  // Exact sequel-aware title matching takes precedence over substring matches.
+  if (a.startsWith(`${b} `)) return 92
+  if (b.startsWith(`${a} `)) return 86
+  if (a.includes(b)) return 82
+  if (a.replace(/\s/g, "").includes(b.replace(/\s/g, ""))) return 80
+  const queryWords = b.split(" ")
+  const titleWords = new Set(a.split(" "))
+  const matched = queryWords.filter((word) => titleWords.has(word)).length
+  if (!matched) return 0
+  const coverage = matched / queryWords.length
+  const precision = matched / titleWords.size
+  return Math.round(coverage * 68 + precision * 12)
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char])
+}
+
+function groupDisplayTitle(group) {
+  return `${group.title} ${group.seasons.map((n) => `S${String(n).padStart(2, "0")}`).join(" + ")}`
+}
+
+async function sendOneFile(ctx, item, file) {
+  const caption = makeCaption(item, file)
+  let sent
+  if (file.type === "video") sent = await ctx.api.sendVideo(ctx.chat.id, file.file_id, { caption })
+  else if (file.type === "document") sent = await ctx.api.sendDocument(ctx.chat.id, file.file_id, { caption })
+  else return false
+  store.pendingDeletions.push({ chat_id: ctx.chat.id, message_id: sent.message_id, delete_at: Date.now() + DELETE_AFTER_MS })
+  await saveStore()
+  return true
+}
+
+async function sendItemFiles(ctx, item, files) {
+  let sentCount = 0
+  for (const file of files) {
+    try { if (await sendOneFile(ctx, item, file)) sentCount++ }
+    catch (error) { console.error("[bot] Could not send file:", error.message) }
+  }
+  return sentCount
 }
 
 async function deleteExpiredMessages(bot) {
   if (deletionWorkerRunning) return
   deletionWorkerRunning = true
-
   try {
     await loadStore()
-
     const now = Date.now()
     const remaining = []
-
     for (const job of store.pendingDeletions) {
-      if (job.delete_at > now) {
-        remaining.push(job)
-        continue
-      }
-
-      try {
-        await bot.api.deleteMessage(job.chat_id, job.message_id)
-      } catch (error) {
-        const description = String(
-          error?.description || error?.message || ""
-        )
-
-        if (
-          !/message to delete not found|message can't be deleted|message_id_invalid/i.test(
-            description
-          )
-        ) {
+      if (!job?.chat_id || !job?.message_id || job.delete_at > now) { remaining.push(job); continue }
+      try { await bot.api.deleteMessage(job.chat_id, job.message_id) }
+      catch (error) {
+        const description = String(error?.description || error?.message || "")
+        if (!/message to delete not found|message can't be deleted|message_id_invalid|message identifier is not specified/i.test(description)) {
           remaining.push(job)
           console.error("[bot] Message deletion:", description)
         }
       }
     }
-
-    if (remaining.length !== store.pendingDeletions.length) {
-      store.pendingDeletions = remaining
-      await saveStore()
-    }
-  } catch (error) {
-    console.error("[bot] Deletion worker:", error.message)
-  } finally {
-    deletionWorkerRunning = false
-  }
-}
-
-async function sendMovieFile(ctx, movie, file) {
-  const caption = makeCaption(movie, file)
-  let sent
-
-  if (file.type === "video") {
-    sent = await ctx.api.sendVideo(ctx.chat.id, file.file_id, {
-      caption,
-    })
-  } else if (file.type === "document") {
-    sent = await ctx.api.sendDocument(ctx.chat.id, file.file_id, {
-      caption,
-    })
-  } else {
-    console.error("[bot] Unsupported stored file type:", file.type)
-    return false
-  }
-
-  store.pendingDeletions.push({
-    chat_id: ctx.chat.id,
-    message_id: sent.message_id,
-    delete_at: Date.now() + DELETE_AFTER_MS,
-  })
-
-  await saveStore()
-  return true
-}
-
-function searchScore(title, query) {
-  const a = normalize(title)
-  const b = normalize(query)
-
-  if (!a || !b) return 0
-  if (a.includes(b)) return 100
-  if (b.includes(a)) return 95
-
-  const queryWords = b.split(" ")
-  const titleWords = new Set(a.split(" "))
-  const matched = queryWords.filter((word) => titleWords.has(word)).length
-
-  if (!matched) return 0
-
-  return (matched / queryWords.length) * 80
+    if (remaining.length !== store.pendingDeletions.length) { store.pendingDeletions = remaining; await saveStore() }
+  } catch (error) { console.error("[bot] Deletion worker:", error.message) }
+  finally { deletionWorkerRunning = false }
 }
 
 export function registerCommands(bot) {
-  bot.use(async (ctx, next) => {
-    await loadStore()
-    await next()
-  })
+  bot.use(async (ctx, next) => { await loadStore(); await next() })
 
-  setInterval(() => {
-    deleteExpiredMessages(bot)
-  }, 15000)
+  if (!deletionTimerStarted) {
+    deletionTimerStarted = true
+    setInterval(() => { void deleteExpiredMessages(bot) }, DELETE_INTERVAL_MS)
+  }
 
   bot.command("start", async (ctx) => {
     const payload = String(ctx.match || "").trim()
-    const match = payload.match(/^movie_([a-z0-9-]+)$/i)
-
-    if (match && ctx.chat.type === "private") {
-      const movie = store.movies.find((item) => item.id === match[1])
-
-      if (!movie) {
+    if (ctx.chat.type === "private") {
+      const movieMatch = /^movie_([a-z0-9-]+)$/i.exec(payload)
+      if (movieMatch) {
+        const requestedId = movieMatch[1]
+        const legacy = store.legacyLinks?.[requestedId]
+        const resolvedId = legacy?.type === "movie" ? legacy.id : requestedId
+        const movie = store.movies.find((m) => m.id === resolvedId)
+        if (movie) {
+          if (!movie.files?.length) return ctx.reply("Movie files are not available yet.")
+          const sent = await sendItemFiles(ctx, movie, movie.files)
+          if (!sent) return ctx.reply("Sorry, movie files could not be sent. Please try again later.")
+          return
+        }
+        const legacySeries = legacy?.type === "series" ? store.series.find((x) => x.id === legacy.id) : null
+        if (legacySeries) {
+          const files = allSeriesSeasons(legacySeries).flatMap((season) => season.files || [])
+          if (!files.length) return ctx.reply("Series files are not available yet.")
+          const sent = await sendItemFiles(ctx, { title: legacySeries.title }, files)
+          if (!sent) return ctx.reply("Sorry, series files could not be sent. Please try again later.")
+          return
+        }
         return ctx.reply("Sorry, this movie was not found.")
       }
-
-      if (!movie.files.length) {
-        return ctx.reply("Movie files are not available yet.")
+      const groupMatch = /^group_([a-z0-9-]+)$/i.exec(payload)
+      if (groupMatch) {
+        const group = store.groups.find((g) => g.id === groupMatch[1])
+        if (!group) return ctx.reply("Sorry, this series group was not found. Please search the series again in the group.")
+        const series = store.series.find((s) => s.id === group.seriesId)
+        if (!series) return ctx.reply("Sorry, this series is no longer available.")
+        const selected = (series.seasons || []).filter((s) => group.seasons.includes(s.number)).sort((a, b) => a.number - b.number)
+        const files = selected.flatMap((s) => s.files || [])
+        if (!files.length) return ctx.reply("Series files are not available yet.")
+        const sent = await sendItemFiles(ctx, { title: groupDisplayTitle(group) }, files)
+        if (!sent) return ctx.reply("Sorry, series files could not be sent. Please try again later.")
+        return
       }
-
-      let sentCount = 0
-
-      for (const file of movie.files) {
-        try {
-          if (await sendMovieFile(ctx, movie, file)) sentCount++
-        } catch (error) {
-          console.error("[bot] Could not send movie file:", error.message)
-        }
-      }
-
-      if (sentCount === 0) {
-        return ctx.reply(
-          "Sorry, movie files could not be sent. Please try again later."
-        )
-      }
-
-      return
     }
-
-    return ctx.reply(
-      `Hi ${ctx.from?.first_name ?? "there"}! I am your movie bot. Send /help to see commands.`
-    )
+    return ctx.reply(`Hi ${ctx.from?.first_name ?? "there"}! I am your movie bot. Send /help to see commands.`)
   })
 
-  bot.command("help", (ctx) =>
-    ctx.reply("Send a movie name in the group to search the available movie files.")
-  )
-
-  bot.command("id", (ctx) =>
-    ctx.reply(`Chat ID: ${ctx.chat.id}`)
-  )
+  bot.command("help", (ctx) => ctx.reply("Send a movie or series name in the group to search the available files."))
+  bot.command("id", (ctx) => ctx.reply(`Chat ID: ${ctx.chat.id}`))
 
   bot.on("channel_post", async (ctx) => {
     if (String(ctx.chat.id) !== MOVIE_CHANNEL_ID) return
-
     const post = ctx.channelPost
     const media = post.video || post.document
-
     if (!media) return
-
     const type = post.video ? "video" : "document"
-    const sourceName = type === "document"
-      ? media.file_name || post.caption || ""
-      : post.caption || media.file_name || ""
-
+    const sourceName = type === "document" ? (media.file_name || post.caption || "") : (post.caption || media.file_name || "")
     const parsed = extractTitle(sourceName)
-
-    if (!parsed) {
-      console.error("[bot] Channel file skipped: could not identify its title.")
-      return
-    }
-
-    const added = addMovieFile(parsed.title, {
-      type,
-      file_id: media.file_id,
-      file_unique_id: media.file_unique_id,
-      details: parsed.details,
-      episode: parsed.episode,
-    })
-
-    if (added) {
-      await saveStore()
-      console.log(`[bot] Added ${type}: ${parsed.title}`)
-    } else {
-      await saveStore()
-      console.log(`[bot] Duplicate file merged: ${parsed.title}`)
-    }
+    if (!parsed) { console.error("[bot] Channel file skipped: could not identify its title."); return }
+    const file = { type, file_id: media.file_id, file_unique_id: media.file_unique_id, details: parsed.details, episode: parsed.episode, season: parsed.season, episodeStart: parsed.episodeStart, episodeEnd: parsed.episodeEnd }
+    const added = parsed.kind === "series" ? addSeriesFile(parsed.title, file) : addMovieFile(parsed.title, file)
+    await saveStore()
+    console.log(`[bot] ${added ? "Added" : "Duplicate file merged"} ${type}: ${parsed.title}${parsed.kind === "series" ? ` S${String(parsed.season).padStart(2, "0")}` : ""}`)
   })
 
   bot.on("message:text", async (ctx) => {
     if (ctx.chat.type === "private") return
-
     const query = normalize(ctx.message.text)
     if (!query || query.startsWith("/")) return
 
-    const matches = store.movies
-      .map((movie) => ({
-        movie,
-        score: searchScore(movie.title, query),
-      }))
-      .filter((item) => item.score >= 55)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 5)
+    const movieMatches = store.movies.map((movie) => ({ movie, score: searchScore(movie.title, query) }))
+      .filter((x) => x.score >= 55)
+      .sort((a, b) => b.score - a.score || a.movie.title.localeCompare(b.movie.title))
+      .slice(0, MAX_MOVIE_RESULTS)
 
-    if (matches.length === 0) {
-      return ctx.reply(NOT_FOUND)
-    }
-
-    const escapeHtml = (value) =>
-      String(value).replace(/[&<>"']/g, (char) => ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#39;",
-      })[char])
+    const seriesMatches = store.series.map((series) => ({ series, score: searchScore(series.title, query) }))
+      .filter((x) => x.score >= 55)
+      .sort((a, b) => b.score - a.score || a.series.title.localeCompare(b.series.title))
 
     const lines = []
-    const keyboard = new InlineKeyboard()
-
-    for (const { movie } of matches) {
-      const link =
-        `https://t.me/${BOT_USERNAME}?start=movie_${movie.id}`
-
-      lines.push(
-        `Title: ${escapeHtml(movie.title)}\n` +
-        `👉👉 <a href="${link}">Download now</a> 👈👈`
-      )
+    for (const { movie } of movieMatches) {
+      const link = `https://t.me/${BOT_USERNAME}?start=movie_${movie.id}`
+      lines.push(`Title: ${escapeHtml(movie.title)}\n👉👉 <a href="${link}">Download now</a> 👈👈`)
     }
-
+    for (const { series } of seriesMatches) {
+      for (const { group } of getSeriesGroups(series)) {
+        const link = `https://t.me/${BOT_USERNAME}?start=group_${group.id}`
+        lines.push(`Title: ${escapeHtml(groupDisplayTitle(group))}\n👉👉 <a href="${link}">Download now</a> 👈👈`)
+      }
+    }
+    if (!lines.length) return ctx.reply(NOT_FOUND)
     lines.push(escapeHtml(FOOTER))
+    await saveStore()
 
-    await ctx.reply(lines.join("\n\n"), {
-      parse_mode: "HTML",
-      link_preview_options: { is_disabled: true },
-    })
+    // Telegram text messages are limited to 4096 characters.
+    const chunks = []
+    let current = ""
+    for (const line of lines) {
+      const candidate = current ? `${current}\n\n${line}` : line
+      if (candidate.length > 3900 && current) {
+        chunks.push(current)
+        current = line
+      } else {
+        current = candidate
+      }
+    }
+    if (current) chunks.push(current)
+    for (const chunk of chunks) {
+      await ctx.reply(chunk, { parse_mode: "HTML", link_preview_options: { is_disabled: true } })
+    }
   })
 }
