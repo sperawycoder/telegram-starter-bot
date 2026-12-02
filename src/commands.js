@@ -317,12 +317,22 @@ async function loadStore() {
       : Boolean(saved && (saved.movies?.length || saved.series?.length))
     if (isLegacyDatabase && hasLegacyContent) {
       const backupFile = `${DATA_FILE}.pre-v2.bak`
+      // Do not migrate unless a byte-for-byte backup is present and verified.
+      const originalData = await readFile(DATA_FILE)
       try {
-        await readFile(backupFile)
-      } catch {
-        try { await copyFile(DATA_FILE, backupFile) }
-        catch (error) { console.error("[bot] Could not create pre-migration backup:", error.message) }
+        const existingBackup = await readFile(backupFile)
+        if (!existingBackup.equals(originalData)) {
+          throw new Error("Existing pre-migration backup does not match the live database.")
+        }
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error
+        await copyFile(DATA_FILE, backupFile)
+        const verifiedBackup = await readFile(backupFile)
+        if (!verifiedBackup.equals(originalData)) {
+          throw new Error("Pre-migration backup verification failed.")
+        }
       }
+      console.log("[bot] Pre-migration database backup verified")
     }
     migrateLegacyMovies()
 
