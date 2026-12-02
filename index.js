@@ -1,3 +1,4 @@
+
 // A Telegram bot you can deploy in one click and then make your own.
 //
 // Two ways to receive updates:
@@ -135,7 +136,7 @@ async function main() {
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.once(signal, () => {
     console.log(`[bot] ${signal}, stopping`)
-    bot.stop().finally(() => process.exit(0))
+    Promise.resolve(bot.stop()).finally(() => process.exit(0))
   })
 }
 
