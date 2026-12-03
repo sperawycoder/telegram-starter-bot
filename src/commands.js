@@ -489,25 +489,62 @@ async function sendItemFiles(ctx, item, files) {
   return sentCount
 }
 
+const activeDeliveries = new Set()
+
+function deliverInBackground(ctx, item, files, label = "files") {
+  const userKey = String(ctx.from?.id ?? ctx.chat.id)
+
+  if (activeDeliveries.has(userKey)) {
+    return ctx.reply("⏳ Aapki pichhli files abhi bheji ja rahi hain, thoda wait karein.")
+  }
+
+  activeDeliveries.add(userKey)
+
+  void sendItemFiles(ctx, item, files)
+    .then(async (sent) => {
+      if (!sent) {
+        await ctx.reply(`Sorry, ${label} could not be sent. Please try again later.`)
+      }
+    })
+    .catch(async (err) => {
+      console.error("[bot] Background delivery error:", err?.message || err)
+      try {
+        await ctx.reply("Sorry, files bhejte waqt error aa gaya. Please try again later.")
+      } catch (replyError) {
+        console.error("[bot] Could not notify user:", replyError?.message || replyError)
+      }
+    })
+    .finally(() => activeDeliveries.delete(userKey))
+}
+
 async function deleteExpiredMessages(bot) {
   if (deletionWorkerRunning) return
   deletionWorkerRunning = true
   try {
     await loadStore()
     const now = Date.now()
-    const remaining = []
-    for (const job of store.pendingDeletions) {
-      if (!job?.chat_id || !job?.message_id || job.delete_at > now) { remaining.push(job); continue }
-      try { await bot.api.deleteMessage(job.chat_id, job.message_id) }
-      catch (error) {
+    const completedJobs = new Set()
+
+    // Work from a snapshot so jobs added by background deliveries are not lost.
+    for (const job of [...store.pendingDeletions]) {
+      if (!job?.chat_id || !job?.message_id || job.delete_at > now) continue
+      try {
+        await bot.api.deleteMessage(job.chat_id, job.message_id)
+        completedJobs.add(job)
+      } catch (error) {
         const description = String(error?.description || error?.message || "")
-        if (!/message to delete not found|message can't be deleted|message_id_invalid|message identifier is not specified/i.test(description)) {
-          remaining.push(job)
+        if (/message to delete not found|message can't be deleted|message_id_invalid|message identifier is not specified/i.test(description)) {
+          completedJobs.add(job)
+        } else {
           console.error("[bot] Message deletion:", description)
         }
       }
     }
-    if (remaining.length !== store.pendingDeletions.length) { store.pendingDeletions = remaining; await saveStore() }
+
+    if (completedJobs.size) {
+      store.pendingDeletions = store.pendingDeletions.filter((job) => !completedJobs.has(job))
+      await saveStore()
+    }
   } catch (error) { console.error("[bot] Deletion worker:", error.message) }
   finally { deletionWorkerRunning = false }
 }
@@ -531,17 +568,18 @@ export function registerCommands(bot) {
         const movie = store.movies.find((m) => m.id === resolvedId)
         if (movie) {
           if (!movie.files?.length) return ctx.reply("Movie files are not available yet.")
-          const sent = await sendItemFiles(ctx, movie, movie.files)
-          if (!sent) return ctx.reply("Sorry, movie files could not be sent. Please try again later.")
-          return
+          return deliverInBackground(ctx, movie, movie.files, "movie")
         }
         const legacySeries = legacy?.type === "series" ? store.series.find((x) => x.id === legacy.id) : null
         if (legacySeries) {
           const files = allSeriesSeasons(legacySeries).flatMap((season) => season.files || [])
           if (!files.length) return ctx.reply("Series files are not available yet.")
-          const sent = await sendItemFiles(ctx, { title: legacySeries.title, isSeries: true }, sortSeriesFiles(files))
-          if (!sent) return ctx.reply("Sorry, series files could not be sent. Please try again later.")
-          return
+          return deliverInBackground(
+            ctx,
+            { title: legacySeries.title, isSeries: true },
+            sortSeriesFiles(files),
+            "series"
+          )
         }
         return ctx.reply("Sorry, this movie was not found.")
       }
@@ -554,9 +592,12 @@ export function registerCommands(bot) {
         const selected = (series.seasons || []).filter((s) => group.seasons.includes(s.number)).sort((a, b) => a.number - b.number)
         const files = selected.flatMap((s) => s.files || [])
         if (!files.length) return ctx.reply("Series files are not available yet.")
-        const sent = await sendItemFiles(ctx, { title: series.title, isSeries: true }, sortSeriesFiles(files))
-        if (!sent) return ctx.reply("Sorry, series files could not be sent. Please try again later.")
-        return
+        return deliverInBackground(
+          ctx,
+          { title: series.title, isSeries: true },
+          sortSeriesFiles(files),
+          "series"
+        )
       }
     }
     return ctx.reply(`Hi ${ctx.from?.first_name ?? "there"}! I am your movie bot. Send /help to see commands.`)
