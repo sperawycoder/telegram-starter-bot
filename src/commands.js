@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto"
 
 const BOT_USERNAME = "stark7282_bot"
 const MOVIE_CHANNEL_ID = "-1005845095796"
-const DATA_FILE = "/data/movies.json"
+const DATA_FILE = "/data/movies_new.json"
 const SEED_FILE = new URL("./movies.json", import.meta.url)
 const DELETE_AFTER_MS = 5 * 60 * 1000
 const DELETE_INTERVAL_MS = 15 * 1000
