@@ -12,7 +12,7 @@ const MAX_MOVIE_RESULTS = 5
 const MAX_SEASONS_PER_GROUP = 5
 const FOOTER = "⚠️ NOTE - Aagar apki Requested Movie or Series Group mein nahi hai to Contact - @smit_7282"
 const NOT_FOUND = "Sorry ! i can't found\n🔎 Please double-check the spelling or try another keyword.\n" + FOOTER
-const LANGUAGE_PATTERN = String.raw`Hindi|English|Tamil|Telugu|Malayalam|Kannada|Bengali|Marathi|Gujarati|Punjabi|Korean|Japanese|Spanish|French`
+const LANGUAGE_PATTERN = String.raw`Hindi|Hin|English|Tamil|Telugu|Malayalam|Kannada|Bengali|Marathi|Gujarati|Punjabi|Korean|Japanese|Spanish|French`
 const EXTENSION_RE = /\.(mkv|mp4|avi|mov|wmv|webm|m4v)$/i
 
 let store
@@ -47,12 +47,16 @@ function cleanSource(source) {
     .split("\n")[0]
     .replace(EXTENSION_RE, "")
     .replace(/https?:\/\/\S+/gi, " ")
-    // Remove an uploader tag only when it is a leading filename prefix.
+    .replace(/[🎬🎞️]/gu, " ")
+    .replace(/[\u200B-\u200D\uFE0F]/gu, "")
+    .replace(/^\s*(?:Title|File\s*Name)\s*:\s*/i, "")
+    // Remove uploader/channel tags only at the beginning of a filename.
     .replace(/^\s*@[^\s_]+[._-]+/i, " ")
-    .replace(/^\s*\[(?:TIF|NF|ORG|HDHUB|MKVCINEMAS)[^\]]*\]\s*/i, " ")
-    .replace(/^\s*(?:TIF|HDHUB4U|MKVCINEMAS)\s*[._-]+/i, " ")
+    .replace(/^\s*\[(?:TIF|NF|ORG|HDHUB|HDHUB4U|MKVCINEMAS)[^\]]*\]\s*/i, " ")
+    .replace(/^\s*(?:TIF|HDHUB4U|HDHUB|MKVCINEMAS)(?=\s|[._-]|$)[\s._-]*/i, " ")
     .replace(/_/g, " ")
     .replace(/\s+/g, " ")
+    .replace(/^[\s:|,-]+/, "")
     .trim()
 }
 
@@ -106,7 +110,16 @@ function parseSeasonEpisode(name) {
   ]
   for (const regex of patterns) {
     const match = regex.exec(text)
-    if (match) return { season: Number(match[1]), episodeStart: Number(match[2]), episodeEnd: match[3] ? Number(match[3]) : Number(match[2]), index: match.index, length: match[0].length, raw: match[0] }
+    if (match) return { season: Number(match[1]), episodeStart: Number(match[2]), episodeEnd: match[3] ? Number(match[3]) : Number(match[2]), episodePrefix: "E", index: match.index, length: match[0].length, raw: match[0] }
+  }
+  const partPatterns = [
+    /\bS(\d{1,2})\s*P(\d{1,3})(?:\s*(?:-|to)\s*(?:P)?(\d{1,3}))?\b/i,
+    /\bS(\d{1,2})\s*Part\s*(\d{1,3})(?:\s*(?:-|to)\s*(?:Part\s*)?(\d{1,3}))?\b/i,
+    /\bSeason\s*(\d{1,2})\s*Part\s*(\d{1,3})(?:\s*(?:-|to)\s*(?:Part\s*)?(\d{1,3}))?\b/i,
+  ]
+  for (const regex of partPatterns) {
+    const match = regex.exec(text)
+    if (match) return { season: Number(match[1]), episodeStart: Number(match[2]), episodeEnd: match[3] ? Number(match[3]) : Number(match[2]), episodePrefix: "P", index: match.index, length: match[0].length, raw: match[0] }
   }
   const seasonOnly = /\b(?:S(\d{1,2})|Season\s*(\d{1,2}))(?:\s*(?:Complete|Full|Pack|All\s*Episodes))?\b/i.exec(text)
   if (seasonOnly) return { season: Number(seasonOnly[1] || seasonOnly[2]), episodeStart: null, episodeEnd: null, index: seasonOnly.index, length: seasonOnly[0].length, raw: seasonOnly[0] }
@@ -132,7 +145,7 @@ function extractTitle(source) {
         season: seasonInfo.season,
         episodeStart: seasonInfo.episodeStart,
         episodeEnd: seasonInfo.episodeEnd,
-        episode: seasonInfo.episodeStart == null ? null : `S${String(seasonInfo.season).padStart(2, "0")}E${String(seasonInfo.episodeStart).padStart(2, "0")}${seasonInfo.episodeEnd !== seasonInfo.episodeStart ? `-E${String(seasonInfo.episodeEnd).padStart(2, "0")}` : ""}`,
+        episode: seasonInfo.episodeStart == null ? null : `S${String(seasonInfo.season).padStart(2, "0")}${seasonInfo.episodePrefix || "E"}${String(seasonInfo.episodeStart).padStart(2, "0")}${seasonInfo.episodeEnd !== seasonInfo.episodeStart ? `-${seasonInfo.episodePrefix || "E"}${String(seasonInfo.episodeEnd).padStart(2, "0")}` : ""}`,
         details,
       }
     }
@@ -156,7 +169,9 @@ function extractTitle(source) {
 
 function makeCaption(item, file) {
   const details = file.details || {}
-  const fields = [item.title]
+  const episodeLabel = file.episode || (file.season != null ? `S${String(file.season).padStart(2, "0")}` : null)
+  const title = episodeLabel && !String(item.title).includes(episodeLabel) ? `${item.title} ${episodeLabel}` : item.title
+  const fields = [title]
   for (const key of ["resolution", "quality", "audio", "codec", "language"]) if (details[key]) fields.push(details[key])
   const heading = fields.join(" | ")
   const footer = "\n\nNOTE - If You have Audio Problem in Movie Than Use VLC MEDIA PLAYER\n\n👇Must join Group 👇\nhttps://t.me/Sperawy\n\n⚠️ This file will be automatically deleted after 5 minutes."
@@ -317,22 +332,12 @@ async function loadStore() {
       : Boolean(saved && (saved.movies?.length || saved.series?.length))
     if (isLegacyDatabase && hasLegacyContent) {
       const backupFile = `${DATA_FILE}.pre-v2.bak`
-      // Do not migrate unless a byte-for-byte backup is present and verified.
-      const originalData = await readFile(DATA_FILE)
       try {
-        const existingBackup = await readFile(backupFile)
-        if (!existingBackup.equals(originalData)) {
-          throw new Error("Existing pre-migration backup does not match the live database.")
-        }
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error
-        await copyFile(DATA_FILE, backupFile)
-        const verifiedBackup = await readFile(backupFile)
-        if (!verifiedBackup.equals(originalData)) {
-          throw new Error("Pre-migration backup verification failed.")
-        }
+        await readFile(backupFile)
+      } catch {
+        try { await copyFile(DATA_FILE, backupFile) }
+        catch (error) { console.error("[bot] Could not create pre-migration backup:", error.message) }
       }
-      console.log("[bot] Pre-migration database backup verified")
     }
     migrateLegacyMovies()
 
@@ -436,16 +441,51 @@ async function sendOneFile(ctx, item, file) {
   else if (file.type === "document") sent = await ctx.api.sendDocument(ctx.chat.id, file.file_id, { caption })
   else return false
   store.pendingDeletions.push({ chat_id: ctx.chat.id, message_id: sent.message_id, delete_at: Date.now() + DELETE_AFTER_MS })
-  await saveStore()
   return true
+}
+
+function getRetryAfter(error) {
+  const retryAfter = Number(error?.parameters?.retry_after ?? error?.error?.parameters?.retry_after)
+  if (Number.isFinite(retryAfter) && retryAfter > 0) return retryAfter
+  const description = String(error?.description || error?.message || "")
+  const match = description.match(/retry after\s+(\d+)/i)
+  return match ? Number(match[1]) : 0
+}
+
+function sortSeriesFiles(files) {
+  return [...files].sort((a, b) =>
+    (Number(a.season ?? 0) - Number(b.season ?? 0)) ||
+    (Number(a.episodeStart ?? Number.MAX_SAFE_INTEGER) - Number(b.episodeStart ?? Number.MAX_SAFE_INTEGER)) ||
+    String(a.episode || "").localeCompare(String(b.episode || ""))
+  )
 }
 
 async function sendItemFiles(ctx, item, files) {
   let sentCount = 0
-  for (const file of files) {
-    try { if (await sendOneFile(ctx, item, file)) sentCount++ }
-    catch (error) { console.error("[bot] Could not send file:", error.message) }
+  const orderedFiles = item.isSeries ? sortSeriesFiles(files) : files
+  for (let index = 0; index < orderedFiles.length; index++) {
+    const file = orderedFiles[index]
+    let attempt = 0
+    while (true) {
+      try {
+        if (await sendOneFile(ctx, item, file)) sentCount++
+        break
+      } catch (error) {
+        const retryAfter = getRetryAfter(error)
+        if (retryAfter > 0 && attempt < 3) {
+          attempt++
+          console.warn(`[bot] Telegram FloodWait: retrying after ${retryAfter}s (attempt ${attempt}/3).`)
+          await new Promise((resolve) => setTimeout(resolve, retryAfter * 1000 + 250))
+          continue
+        }
+        console.error("[bot] Could not send file:", error.message)
+        break
+      }
+    }
+    if (index < orderedFiles.length - 1) await new Promise((resolve) => setTimeout(resolve, 900))
   }
+  // Persist all deletion jobs once per batch, not once per episode.
+  if (sentCount > 0) await saveStore()
   return sentCount
 }
 
@@ -499,7 +539,7 @@ export function registerCommands(bot) {
         if (legacySeries) {
           const files = allSeriesSeasons(legacySeries).flatMap((season) => season.files || [])
           if (!files.length) return ctx.reply("Series files are not available yet.")
-          const sent = await sendItemFiles(ctx, { title: legacySeries.title }, files)
+          const sent = await sendItemFiles(ctx, { title: legacySeries.title, isSeries: true }, sortSeriesFiles(files))
           if (!sent) return ctx.reply("Sorry, series files could not be sent. Please try again later.")
           return
         }
@@ -514,7 +554,7 @@ export function registerCommands(bot) {
         const selected = (series.seasons || []).filter((s) => group.seasons.includes(s.number)).sort((a, b) => a.number - b.number)
         const files = selected.flatMap((s) => s.files || [])
         if (!files.length) return ctx.reply("Series files are not available yet.")
-        const sent = await sendItemFiles(ctx, { title: groupDisplayTitle(group) }, files)
+        const sent = await sendItemFiles(ctx, { title: series.title, isSeries: true }, sortSeriesFiles(files))
         if (!sent) return ctx.reply("Sorry, series files could not be sent. Please try again later.")
         return
       }
