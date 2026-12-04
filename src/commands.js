@@ -63,6 +63,7 @@ function cleanSource(source) {
     .replace(/^\s*\[(?:TIF|NF|ORG|HDHUB|HDHUB4U|MKVCINEMAS)[^\]]*\]\s*/i, " ")
     .replace(/^\s*(?:TIF|HDHUB4U|HDHUB|MKVCINEMAS)(?=\s|[._-]|$)[\s._-]*/i, " ")
     .replace(/_/g, " ")
+    .replace(/\b(?:ABHDMovies|SkymoviesHD|CineVood|Filmyzilla|Vegamovies|Bolly4u)\b/gi, " ")
     .replace(/\s+/g, " ")
     .replace(/^[\s:|,-]+/, "")
     .trim()
@@ -111,9 +112,9 @@ function parseDetails(source) {
 function parseSeasonEpisode(name) {
   const text = String(name || "").replace(/_/g, " ")
   const patterns = [
-    /\bS(\d{1,2})(?:\s+(?:19|20)\d{2})?\s*[\[({]?\s*E(\d{1,3})(?:\s*(?:-|to)\s*(?:E\s*)?(\d{1,3})[\])}]?)?\b/i,
+    /\bS(\d{1,2})(?:\s+(?:(?:19|20)\d{2}|COMBINED|COMPLETE|FULL|PACK|ALL))*\s*[\[({]?\s*E(?:P|PISODE)?\s*[\[({]?\s*(\d{1,3})(?:\s*(?:-|to|t)\s*(?:E(?:P|PISODE)?\s*)?(\d{1,3})[\])}]?)?\b/i,
     /\bS(\d{1,2})\s*Ep\s*(\d{1,3})(?:\s*(?:-|to)\s*(?:Ep\s*)?(\d{1,3}))?\b/i,
-    /\bSeason\s*(\d{1,2})\s*(?:Episode|Ep)\s*(\d{1,3})(?:\s*(?:-|to)\s*(?:Episode|Ep)?\s*(\d{1,3}))?\b/i,
+    /\bSeason\s*(\d{1,2})(?:\s+(?:(?:19|20)\d{2}|COMBINED|COMPLETE|FULL|PACK|ALL))*\s*[\[({]?\s*(?:Episode|Ep|E)\s*[\[({]?\s*(\d{1,3})(?:\s*(?:-|to|t)\s*(?:(?:Episode|Ep|E)\s*)?(\d{1,3})[\])}]?)?\b/i,
     /\b(\d{1,2})x(\d{1,3})(?:\s*(?:-|to)\s*(\d{1,3}))?\b/i,
   ]
   for (const regex of patterns) {
