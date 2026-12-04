@@ -111,7 +111,7 @@ function parseDetails(source) {
 function parseSeasonEpisode(name) {
   const text = String(name || "").replace(/_/g, " ")
   const patterns = [
-    /\bS(\d{1,2})\s*[\[({]?\s*E(\d{1,3})(?:\s*(?:-|to)\s*(?:E\s*)?(\d{1,3})[\])}]?)?\b/i,
+    /\bS(\d{1,2})(?:\s+(?:19|20)\d{2})?\s*[\[({]?\s*E(\d{1,3})(?:\s*(?:-|to)\s*(?:E\s*)?(\d{1,3})[\])}]?)?\b/i,
     /\bS(\d{1,2})\s*Ep\s*(\d{1,3})(?:\s*(?:-|to)\s*(?:Ep\s*)?(\d{1,3}))?\b/i,
     /\bSeason\s*(\d{1,2})\s*(?:Episode|Ep)\s*(\d{1,3})(?:\s*(?:-|to)\s*(?:Episode|Ep)?\s*(\d{1,3}))?\b/i,
     /\b(\d{1,2})x(\d{1,3})(?:\s*(?:-|to)\s*(\d{1,3}))?\b/i,
@@ -184,7 +184,6 @@ function extractTitle(source) {
     return null
   }
 
-  const yearMatch = name.match(/\b(19\d{2}|20\d{2})\b/)
   const markerPatterns = [
     /\b(?:2160p|1080p|720p|480p|360p|4k|uhd)\b/i,
     /\b(?:WEB[\s._-]?DL|WEB[\s._-]?RIP|BLU[\s._-]?RAY|BR[\s._-]?RIP|HDRIP|DVDRIP|HDTV|CAM|PRE[\s._-]?DVD)\b/i,
@@ -194,10 +193,19 @@ function extractTitle(source) {
     /\b(?:ESubs?|ORG|NF|AMZN|DSNP|HDR|DV|UNCUT|PROPER|REPACK)\b/i,
   ]
   const positions = markerPatterns.map((re) => re.exec(name)?.index).filter((v) => v !== undefined)
-  let titlePart = yearMatch ? name.slice(0, yearMatch.index) : positions.length ? name.slice(0, Math.min(...positions)) : name
+  const metadataBoundary = positions.length ? Math.min(...positions) : name.length
+  const titleAndYear = name.slice(0, metadataBoundary).trim()
+  // Only treat a year at the end of the title portion as the release year.
+  // Earlier years remain part of titles such as "23rd March 1931: Shaheed".
+  const releaseYearMatch = /\s*\(?((?:19|20)\d{2})\)?\s*$/.exec(titleAndYear)
+  let titlePart = releaseYearMatch
+    ? titleAndYear.slice(0, releaseYearMatch.index)
+    : titleAndYear
   titlePart = titlePart.replace(/[\s._-]+$/g, "").replace(/[\[\]{}()]+/g, " ").replace(/[._-]+/g, " ").replace(/\s+/g, " ").trim()
   if (!titlePart) return null
-  return { kind: "movie", title: details.year ? `${titlePart} (${details.year})` : titlePart, season: null, episodeStart: null, episodeEnd: null, episode: null, details }
+  if (releaseYearMatch) details.year = releaseYearMatch[1]
+  else delete details.year
+  return { kind: "movie", title: releaseYearMatch ? `${titlePart} (${releaseYearMatch[1]})` : titlePart, season: null, episodeStart: null, episodeEnd: null, episode: null, details }
 }
 
 function makeCaption(item, file) {
@@ -645,6 +653,12 @@ export function registerCommands(bot) {
     const media = post.video || post.document
     if (!media) return
     const type = post.video ? "video" : "document"
+    // Ignore short preview/sample clips instead of indexing them as full movies.
+    const sampleClipPattern = /^\s*\d+\s*min\s+from\b/im
+    if (sampleClipPattern.test(media.file_name || "") || sampleClipPattern.test(post.caption || "")) {
+      console.log("[bot] Channel sample clip skipped:", media.file_name || post.caption?.split(/\r?\n/, 1)[0] || "unnamed file")
+      return
+    }
     // Parse filename and caption independently so caption text cannot become
     // part of a filename-derived title when the filename has no quality suffix.
     const fileParsed = media.file_name ? extractTitle(media.file_name) : null
