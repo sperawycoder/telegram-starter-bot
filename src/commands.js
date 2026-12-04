@@ -5,6 +5,8 @@ import { randomBytes } from "node:crypto"
 const BOT_USERNAME = "stark7282_bot"
 const MOVIE_CHANNEL_ID = "-1005845095796"
 const DATA_FILE = "/data/movies_new.json"
+const ADMIN_USER_ID = "5430177220"
+const pendingCatalogDeletions = new Map()
 const SEED_FILE = new URL("./movies.json", import.meta.url)
 const DELETE_AFTER_MS = 5 * 60 * 1000
 const DELETE_INTERVAL_MS = 15 * 1000
@@ -647,6 +649,127 @@ export function registerCommands(bot) {
 
   bot.command("help", (ctx) => ctx.reply("Send a movie or series name in the group to search the available files."))
   bot.command("id", (ctx) => ctx.reply(`Chat ID: ${ctx.chat.id}`))
+    // Admin-only catalog deletion commands
+  function isCatalogAdmin(ctx) {
+    return ctx.chat.type === "private" &&
+      String(ctx.from?.id) === ADMIN_USER_ID
+  }
+
+  bot.command("deletemovie", async (ctx) => {
+    if (!isCatalogAdmin(ctx)) return
+
+    const title = String(ctx.match || "").trim()
+    if (!title) {
+      return ctx.reply("Use: /deletemovie Exact Movie Title")
+    }
+
+    const movie = findMovie(title)
+    if (!movie) return ctx.reply("Movie not found. Check the exact title.")
+
+    pendingCatalogDeletions.set(String(ctx.from.id), {
+      type: "movie",
+      id: movie.id,
+      title: movie.title,
+      expires: Date.now() + 2 * 60 * 1000,
+    })
+
+    return ctx.reply(
+      `Confirm deletion of movie:\n${movie.title}\nFiles: ${movie.files?.length || 0}\n\nSend /confirmdelete to confirm or /canceldelete to cancel.`
+    )
+  })
+
+  bot.command("deleteseries", async (ctx) => {
+    if (!isCatalogAdmin(ctx)) return
+
+    const title = String(ctx.match || "").trim()
+    if (!title) {
+      return ctx.reply("Use: /deleteseries Exact Series Title")
+    }
+
+    const series = findSeries(title)
+    if (!series) return ctx.reply("Series not found. Check the exact title.")
+
+    const fileCount = allSeriesSeasons(series)
+      .reduce((total, season) => total + season.files.length, 0)
+
+    pendingCatalogDeletions.set(String(ctx.from.id), {
+      type: "series",
+      id: series.id,
+      title: series.title,
+      expires: Date.now() + 2 * 60 * 1000,
+    })
+
+    return ctx.reply(
+      `Confirm deletion of series:\n${series.title}\nFiles: ${fileCount}\n\nSend /confirmdelete to confirm or /canceldelete to cancel.`
+    )
+  })
+
+  bot.command("confirmdelete", async (ctx) => {
+    if (!isCatalogAdmin(ctx)) return
+
+    const key = String(ctx.from.id)
+    const pending = pendingCatalogDeletions.get(key)
+
+    if (!pending || pending.expires < Date.now()) {
+      pendingCatalogDeletions.delete(key)
+      return ctx.reply("No pending deletion. Start again.")
+    }
+
+    if (pending.type === "movie") {
+      const index = store.movies.findIndex(
+        (movie) => movie.id === pending.id
+      )
+
+      if (index === -1) return ctx.reply("Movie not found.")
+
+      store.movies.splice(index, 1)
+
+      for (const [oldId, link] of Object.entries(store.legacyLinks)) {
+        if (link.type === "movie" && link.id === pending.id) {
+          delete store.legacyLinks[oldId]
+        }
+      }
+    }
+
+    if (pending.type === "series") {
+      const index = store.series.findIndex(
+        (series) => series.id === pending.id
+      )
+
+      if (index === -1) return ctx.reply("Series not found.")
+
+      store.series.splice(index, 1)
+
+      const removedGroupIds = store.groups
+        .filter((group) => group.seriesId === pending.id)
+        .map((group) => group.id)
+
+      store.groups = store.groups.filter(
+        (group) => group.seriesId !== pending.id
+      )
+
+      for (const [oldId, link] of Object.entries(store.legacyLinks)) {
+        if (
+          (link.type === "series" && link.id === pending.id) ||
+          removedGroupIds.includes(oldId)
+        ) {
+          delete store.legacyLinks[oldId]
+        }
+      }
+    }
+
+    await saveStore()
+    pendingCatalogDeletions.delete(key)
+
+    return ctx.reply(`Deleted from catalog: ${pending.title}`)
+  })
+
+  bot.command("canceldelete", async (ctx) => {
+    if (!isCatalogAdmin(ctx)) return
+
+    pendingCatalogDeletions.delete(String(ctx.from.id))
+    return ctx.reply("Deletion cancelled.")
+  })
 
   bot.on("channel_post", async (ctx) => {
     if (String(ctx.chat.id) !== MOVIE_CHANNEL_ID) return
