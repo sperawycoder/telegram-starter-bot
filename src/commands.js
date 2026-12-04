@@ -43,15 +43,23 @@ function uniqueId(prefix = "g") {
 }
 
 function cleanSource(source) {
-  return String(source || "")
-    .split("\n")[0]
-    .replace(EXTENSION_RE, "")
-    .replace(/https?:\/\/\S+/gi, " ")
-    .replace(/[🎬🎞️]/gu, " ")
+  const lines = String(source || "")
     .replace(/[\u200B-\u200D\uFE0F]/gu, "")
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(EXTENSION_RE, ""))
+    .filter(Boolean)
+    .filter((line) => !/^@\w+/i.test(line))
+    .filter((line) => !/^https?:\/\//i.test(line))
+    .filter((line) => !/^[\W_]+$/u.test(line))
+    .slice(0, 3)
+
+  return lines.join(" ")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/@[\w.]+/g, " ")
+    .replace(/[🎬🎞️]/gu, " ")
     .replace(/^\s*(?:Title|File\s*Name)\s*:\s*/i, "")
     // Remove uploader/channel tags only at the beginning of a filename.
-    .replace(/^\s*@[^\s_]+[._-]+/i, " ")
+    .replace(/^\s*@[^\s_]+[._-]*/i, " ")
     .replace(/^\s*\[(?:TIF|NF|ORG|HDHUB|HDHUB4U|MKVCINEMAS)[^\]]*\]\s*/i, " ")
     .replace(/^\s*(?:TIF|HDHUB4U|HDHUB|MKVCINEMAS)(?=\s|[._-]|$)[\s._-]*/i, " ")
     .replace(/_/g, " ")
@@ -101,9 +109,9 @@ function parseDetails(source) {
 }
 
 function parseSeasonEpisode(name) {
-  const text = String(name || "")
+  const text = String(name || "").replace(/_/g, " ")
   const patterns = [
-    /\bS(\d{1,2})\s*E(\d{1,3})(?:\s*(?:-|to)\s*(?:S\d{1,2}\s*)?E?(\d{1,3}))?\b/i,
+    /\bS(\d{1,2})\s*[\[({]?\s*E(\d{1,3})(?:\s*(?:-|to)\s*(?:E\s*)?(\d{1,3})[\])}]?)?\b/i,
     /\bS(\d{1,2})\s*Ep\s*(\d{1,3})(?:\s*(?:-|to)\s*(?:Ep\s*)?(\d{1,3}))?\b/i,
     /\bSeason\s*(\d{1,2})\s*(?:Episode|Ep)\s*(\d{1,3})(?:\s*(?:-|to)\s*(?:Episode|Ep)?\s*(\d{1,3}))?\b/i,
     /\b(\d{1,2})x(\d{1,3})(?:\s*(?:-|to)\s*(\d{1,3}))?\b/i,
@@ -133,11 +141,33 @@ function extractTitle(source) {
   const seasonInfo = parseSeasonEpisode(name)
 
   if (seasonInfo) {
-    const seriesName = name.slice(0, seasonInfo.index)
+    const cleanSeriesTitle = (value) => value
+      .replace(/\b(?:19\d{2}|20\d{2})\b/g, " ")
+      .replace(/[()\[\]{}]+/g, " ")
       .replace(/[\s._-]+$/g, "")
       .replace(/[._-]+/g, " ")
       .replace(/\s+/g, " ")
       .trim()
+
+    let seriesName = cleanSeriesTitle(name.slice(0, seasonInfo.index))
+
+    // Some uploaders put the season marker before the series name, e.g. S02_E01-E08_Panchayat.
+    if (!seriesName) {
+      const suffix = name.slice(seasonInfo.index + seasonInfo.length)
+        .replace(/^[\s\[\]{}()._-]+/, "")
+      const suffixDetails = parseDetails(suffix)
+      const suffixMarkers = [
+        /\b(?:2160p|1080p|720p|480p|360p|4k|uhd)\b/i,
+        /\b(?:WEB[\s._-]?DL|WEB[\s._-]?RIP|BLU[\s._-]?RAY|BR[\s._-]?RIP|HDRIP|DVDRIP|HDTV|CAM|PRE[\s._-]?DVD)\b/i,
+        new RegExp(`\\b(?:${LANGUAGE_PATTERN})\\b`, "i"),
+      ]
+      const markerPositions = suffixMarkers.map((re) => re.exec(suffix)?.index).filter((v) => v !== undefined)
+      const suffixTitle = markerPositions.length ? suffix.slice(0, Math.min(...markerPositions)) : suffix
+      seriesName = cleanSeriesTitle(suffixTitle)
+      // Avoid retaining a year that appears after the season marker.
+      if (suffixDetails.year) seriesName = cleanSeriesTitle(seriesName.replace(suffixDetails.year, " "))
+    }
+
     if (seriesName) {
       return {
         kind: "series",
@@ -149,6 +179,9 @@ function extractTitle(source) {
         details,
       }
     }
+    // A recognized season marker without a recoverable series title is not a movie.
+    // Let channel_post use the caption as the title fallback instead.
+    return null
   }
 
   const yearMatch = name.match(/\b(19\d{2}|20\d{2})\b/)
@@ -612,8 +645,52 @@ export function registerCommands(bot) {
     const media = post.video || post.document
     if (!media) return
     const type = post.video ? "video" : "document"
-    const sourceName = type === "document" ? (media.file_name || post.caption || "") : (post.caption || media.file_name || "")
-    const parsed = extractTitle(sourceName)
+    // Parse filename and caption independently so caption text cannot become
+    // part of a filename-derived title when the filename has no quality suffix.
+    const fileParsed = media.file_name ? extractTitle(media.file_name) : null
+    const captionParsed = post.caption ? extractTitle(post.caption) : null
+    const fileSeasonInfo = media.file_name ? parseSeasonEpisode(media.file_name) : null
+    let parsed
+
+    if (fileParsed?.kind === "series") {
+      // Filename is authoritative for the file's season/episode range and title.
+      // Caption may add metadata, but must not overwrite the filename title.
+      parsed = {
+        ...fileParsed,
+        details: { ...(captionParsed?.details || {}), ...(fileParsed.details || {}) },
+      }
+    } else if (captionParsed?.kind === "series") {
+      // A season/episode caption can rescue a filename that looks like a movie
+      // or does not contain enough information to identify the series.
+      parsed = {
+        ...captionParsed,
+        details: { ...(fileParsed?.details || {}), ...(captionParsed.details || {}) },
+      }
+    } else if (fileSeasonInfo && captionParsed?.title) {
+      // If the filename contains only Sxx/Eyy and the caption contains only
+      // the series name, combine the two without joining their source strings.
+      const title = captionParsed.title
+        .replace(/\b(?:19\d{2}|20\d{2})\b/g, " ")
+        .replace(/[()\[\]{}]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+      if (title) {
+        const start = fileSeasonInfo.episodeStart
+        const end = fileSeasonInfo.episodeEnd
+        const prefix = fileSeasonInfo.episodePrefix || "E"
+        parsed = {
+          kind: "series",
+          title,
+          season: fileSeasonInfo.season,
+          episodeStart: start,
+          episodeEnd: end,
+          episode: start == null ? null : `S${String(fileSeasonInfo.season).padStart(2, "0")}${prefix}${String(start).padStart(2, "0")}${end !== start ? `-${prefix}${String(end).padStart(2, "0")}` : ""}`,
+          details: { ...(captionParsed.details || {}), ...(fileParsed?.details || {}) },
+        }
+      }
+    } else {
+      parsed = fileParsed || captionParsed
+    }
     if (!parsed) { console.error("[bot] Channel file skipped: could not identify its title."); return }
     const file = { type, file_id: media.file_id, file_unique_id: media.file_unique_id, details: parsed.details, episode: parsed.episode, season: parsed.season, episodeStart: parsed.episodeStart, episodeEnd: parsed.episodeEnd }
     const added = parsed.kind === "series" ? addSeriesFile(parsed.title, file) : addMovieFile(parsed.title, file)
